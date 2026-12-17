@@ -1,0 +1,123 @@
+import React, { useEffect, useState } from "react";
+import { Plus, Save, Trash2 } from "lucide-react";
+import { api } from "@/lib/api";
+import { Badge, Button, Card, Input } from "./ui/primitives";
+
+export function WhitelistSettings() {
+  const [wl, setWl] = useState<{ whitelist_terms: any[]; ignore_fingerprints: any[]; house_rules_count: number }>({
+    whitelist_terms: [],
+    ignore_fingerprints: [],
+    house_rules_count: 0,
+  });
+  const [newTerm, setNewTerm] = useState("");
+  const [cfg, setCfg] = useState<Record<string, any>>({});
+  const [apiKeyInput, setApiKeyInput] = useState("");
+  const [savedMsg, setSavedMsg] = useState("");
+
+  const load = async () => {
+    const [w, s] = await Promise.all([api.getWhitelist(), api.getSettings()]);
+    setWl(w);
+    setCfg(s);
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const handleAddTerm = async () => {
+    if (!newTerm.trim()) return;
+    await api.addWhitelist(newTerm.trim(), "global");
+    setNewTerm("");
+    load();
+  };
+
+  const handleSaveCfg = async () => {
+    const payload: Record<string, any> = {
+      deepseek_model: cfg.deepseek_model,
+      deepseek_pro_model: cfg.deepseek_pro_model,
+      prefer_offpeak: cfg.prefer_offpeak,
+      search_provider: cfg.search_provider,
+    };
+    if (apiKeyInput.trim()) payload.deepseek_api_key = apiKeyInput.trim();
+    await api.saveSettings(payload);
+    setApiKeyInput("");
+    setSavedMsg("配置已生效");
+    setTimeout(() => setSavedMsg(""), 2000);
+    load();
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <Card className="p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold">模型与权威检索配置</h3>
+          <Badge variant={cfg.is_offpeak_now ? "success" : "outline"}>
+            {cfg.is_offpeak_now ? "当前闲时半价时段" : "当前高峰时段"}
+          </Badge>
+        </div>
+
+        <label className="block space-y-1">
+          <span className="text-xs text-muted-foreground">
+            DeepSeek API Key（{cfg.has_api_key ? "已配置" : "未配置 · 当前为 L1+演示模式"}）
+          </span>
+          <Input
+            type="password"
+            placeholder="sk-..."
+            value={apiKeyInput}
+            onChange={(e) => setApiKeyInput(e.target.value)}
+          />
+        </label>
+
+        <div className="grid grid-cols-2 gap-3">
+          <label className="space-y-1">
+            <span className="text-xs text-muted-foreground">主力模型（默认）</span>
+            <Input
+              value={cfg.deepseek_model || "deepseek-flash"}
+              onChange={(e) => setCfg({ ...cfg, deepseek_model: e.target.value })}
+            />
+          </label>
+          <label className="space-y-1">
+            <span className="text-xs text-muted-foreground">核验裁决模型（可升 v4-pro）</span>
+            <Input
+              value={cfg.deepseek_pro_model || "deepseek-flash"}
+              onChange={(e) => setCfg({ ...cfg, deepseek_pro_model: e.target.value })}
+            />
+          </label>
+        </div>
+
+        <div className="flex items-center justify-between pt-1">
+          <span className="text-xs text-emerald-700">{savedMsg}</span>
+          <Button size="sm" onClick={handleSaveCfg}><Save className="w-3.5 h-3.5" /> 保存配置</Button>
+        </div>
+      </Card>
+
+      <Card className="p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-semibold">双级“点否免打扰”放行白名单</h3>
+          <Badge variant="outline">内置社级词条 {wl.house_rules_count} 条</Badge>
+        </div>
+
+        <div className="flex gap-2">
+          <Input
+            placeholder="新增全局放行词（如专有名词、作者惯用译名）"
+            value={newTerm}
+            onChange={(e) => setNewTerm(e.target.value)}
+          />
+          <Button size="sm" onClick={handleAddTerm}><Plus className="w-3.5 h-3.5" /> 添加</Button>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          {wl.whitelist_terms.map((t) => (
+            <Badge key={t.id} variant="secondary" className="gap-1.5 py-1">
+              {t.term} ({t.scope === "global" ? "全局" : `书#${t.book_id}`})
+              <button onClick={() => api.deleteWhitelist(t.id).then(load)} className="hover:text-red-600">
+                <Trash2 className="w-3 h-3" />
+              </button>
+            </Badge>
+          ))}
+          {wl.whitelist_terms.length === 0 && (
+            <span className="text-xs text-muted-foreground">暂无手动放行词；审稿点击“否”后会自动记录上下文指纹。</span>
+          )}
+        </div>
+      </Card>
+    </div>
+  );
+}
