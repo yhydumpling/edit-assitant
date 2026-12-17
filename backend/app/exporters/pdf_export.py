@@ -3,25 +3,38 @@ from __future__ import annotations
 from pathlib import Path
 
 
+def _find_highlight_rects(page, text: str) -> list:
+    """在 PDF 原页定位目标文本；若跨行或太长搜不到，自动按短片段分段定位确保高亮命中。"""
+    rects = page.search_for(text)
+    if rects:
+        return rects
+    # 尝试去掉空格再搜，或取前/后短锚点（应对跨行断词）
+    compact = text.replace(" ", "")
+    if len(compact) > 12:
+        for chunk in (compact[:12], compact[12:24], compact[-12:]):
+            if len(chunk) >= 4:
+                hits = page.search_for(chunk)
+                if hits:
+                    rects.extend(hits[:2])
+    return rects
+
+
 def export_pdf_revised(
     source_path: str | Path,
     issues: list[dict],
     output_path: str | Path,
-    *,
-    direct_edit: bool = True,
 ) -> Path:
     """
-    导出改后并保留审核痕迹的 PDF：
-    - direct_edit=True：对长度接近的修改直接在原位覆盖写入新文字并加绿底高亮+弹框批注（保留完整修改前后痕迹与出处）；
-      遇到增删字较多的溢出情况，自动在原位标红删改高亮+清晰批注（避免跨页串版），后续如安装 BabelDOC 可直接切换 IR 盒内重排。
-    - 始终写入标准 PDF 批注（记录：原为 XX → 改为 YY、修改理由、官方核验链接），方便二审/三审人工复核。
+    PDF 留痕稿导出（100% 保留原版面，绝不破坏正文排版）：
+    - 在原 PDF 对应位置添加醒目高亮标注（支持跨行高亮）
+    - 在高亮与侧边写入完整修改注释（原词、建议改为、理由、官方核验链接），WPS / Adobe / 浏览器打开直接可见
     """
     import fitz  # PyMuPDF
 
     doc = fitz.open(source_path)
     accepted = [i for i in issues if i["status"] in ("accepted", "manual")]
 
-    for item in accepted:
+    for idx, item in enumerate(accepted, start=1):
         page_num = item["page"] - 1
         if page_num < 0 or page_num >= len(doc):
             continue
@@ -31,34 +44,29 @@ def export_pdf_revised(
         if not wrong:
             continue
 
-        rects = page.search_for(wrong)
-        if not rects:
-            continue
-        rect = rects[0]
-
-        note = f"【{item['category']}】\n原：{wrong}\n改：{right}\n依据：{item['reason']}"
+        rects = _find_highlight_rects(page, wrong)
+        note_lines = [
+            f"#{idx}【{item['category']}】",
+            f"原文：{wrong}",
+            f"改为：{right or '（建议删除）'}",
+            f"依据：{item['reason']}",
+        ]
         if item.get("source_url"):
-            note += f"\n权威出处：{item['source_url']}"
+            note_lines.append(f"权威出处：{item['source_url']}")
+        note = "\n".join(note_lines)
 
-        # 等长或极短差值（<=1字）支持安全原位覆盖直改 + 留痕高亮；长增删走高亮批注防串版
-        if direct_edit and wrong != right and abs(len(right) - len(wrong)) <= 1:
-            page.add_redact_annot(
-                rect,
-                text=right,
-                fontname="china-s",
-                fontsize=max(7, min(11, rect.height * 0.78)),
-                fill=(0.91, 0.99, 0.93),  # 淡绿底色直观保留已改痕迹
-                text_color=(0.06, 0.42, 0.18),
-            )
-            page.apply_redactions()
-            annot = page.add_text_annot((rect.x1 + 2, rect.y0), note, icon="Note")
-            annot.set_info(title="Editorial-AI 已直改留痕")
-            annot.update()
-        else:
-            hl = page.add_highlight_annot(rect)
-            hl.set_colors(stroke=(1.0, 0.85, 0.25))
-            hl.set_info(title="Editorial-AI 修改建议", content=note)
+        if rects:
+            hl = page.add_highlight_annot(rects)
+            # 权威核验用柔橙，普通编校用醒目柔黄
+            color = (1.0, 0.78, 0.35) if item["category"] == "权威在线核验" else (1.0, 0.94, 0.38)
+            hl.set_colors(stroke=color)
+            hl.set_info(title=f"Editorial-AI #{idx}", content=note)
             hl.update()
+        else:
+            # 若原页图片化导致无文字坐标，在页右上角按序挂便签注释避免漏掉修改记录
+            annot = page.add_text_annot((page.rect.width - 36, 40 + (idx % 20) * 22), note, icon="Comment")
+            annot.set_info(title=f"Editorial-AI #{idx}")
+            annot.update()
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)

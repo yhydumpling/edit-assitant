@@ -16,6 +16,7 @@ else:
     FRONTEND_DIST_DIR = ROOT_DIR / "frontend" / "dist"
 
 KNOWLEDGE_DIR = ROOT_DIR / "knowledge"
+SKILLS_DIR = ROOT_DIR / "skills"
 TEMPLATES_DIR = ROOT_DIR / "templates"
 DATA_DIR = ROOT_DIR / "data" if getattr(sys, "frozen", False) else ROOT_DIR / "backend" / "data"
 UPLOADS_DIR = DATA_DIR / "uploads"

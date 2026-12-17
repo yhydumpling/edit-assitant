@@ -60,6 +60,7 @@ jobs:
             --collect-all openpyxl `
             launcher.py
           Pop-Location
+          Copy-Item skills dist-release\Editorial-AI\skills -Recurse -Force
           Copy-Item knowledge dist-release\Editorial-AI\knowledge -Recurse -Force
           Copy-Item templates dist-release\Editorial-AI\templates -Recurse -Force
           @"

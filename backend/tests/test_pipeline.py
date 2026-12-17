@@ -131,9 +131,13 @@ class TestEditorialCore(unittest.TestCase):
                  "severity": "high", "wrong_text": "叫做", "suggest_text": "叫作", "manual_text": "", "reason": "现汉首选词"},
             ]
             out_docx = export_word_revised(src, issues, Path(tmp) / "revised.docx", track_changes=True)
-            xml = Document(out_docx).paragraphs[0]._p.xml
-            self.assertIn("w:del", xml)
-            self.assertIn("w:ins", xml)
+            doc_out = Document(out_docx)
+            xml = doc_out.paragraphs[0]._p.xml
+            self.assertIn("w:highlight", xml)
+            self.assertIn("commentRangeStart", xml)
+
+            clean_docx = export_word_revised(src, issues, Path(tmp) / "clean.docx", track_changes=False)
+            self.assertIn("这叫作杀手锏", Document(clean_docx).paragraphs[0].text)
 
             book = {"title": "测试书稿", "page_count": 120, "char_count": 80000, "profile": {"topic_no": "2026Z001"}}
             log_docx = export_proofread_log_docx(book, issues, Path(tmp) / "log.docx")

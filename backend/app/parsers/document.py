@@ -28,7 +28,24 @@ def parse_document(file_path: str | Path) -> tuple[list[Paragraph], int, int]:
     return _parse_txt(path)
 
 
+def _join_cjk_lines(lines: list[str]) -> str:
+    """将同一 PDF 段落内的多行自然拼接，中文之间不插入多余空格，英文词间保留空格。"""
+    if not lines:
+        return ""
+    out = lines[0]
+    for nxt in lines[1:]:
+        if not nxt:
+            continue
+        # 英文/数字跨行拼接补空格，中文直接无缝拼接
+        if out[-1].isascii() and out[-1].isalnum() and nxt[0].isascii() and nxt[0].isalnum():
+            out += " " + nxt
+        else:
+            out += nxt
+    return out
+
+
 def _parse_pdf(path: Path) -> tuple[list[Paragraph], int, int]:
+    """按 PDF 文本块合并完整段落，同时保留首行在当页的正/倒数行号，避免句子被行尾劈断。"""
     import fitz  # PyMuPDF
 
     doc = fitz.open(path)
@@ -38,23 +55,32 @@ def _parse_pdf(path: Path) -> tuple[list[Paragraph], int, int]:
 
     for page_idx, page in enumerate(doc, start=1):
         blocks = page.get_text("dict").get("blocks", [])
-        raw_lines: list[tuple[str, list[float]]] = []
+        # 先统计当页总可视行数，并记录每个文本块的起始行号
+        page_blocks: list[tuple[int, str, list[float]]] = []
+        cursor_line = 0
         for b in blocks:
             if b.get("type") != 0:
                 continue
+            block_lines: list[str] = []
             for line in b.get("lines", []):
-                text = "".join(span.get("text", "") for span in line.get("spans", "")).strip()
-                if text:
-                    raw_lines.append((text, list(line["bbox"])))
+                txt = "".join(span.get("text", "") for span in line.get("spans", [])).strip()
+                if txt:
+                    block_lines.append(txt)
+            if not block_lines:
+                continue
+            start_line = cursor_line + 1
+            cursor_line += len(block_lines)
+            merged = _join_cjk_lines(block_lines)
+            page_blocks.append((start_line, merged, list(b["bbox"])))
 
-        total_lines = len(raw_lines)
-        for line_no, (text, bbox) in enumerate(raw_lines, start=1):
-            rev, label = format_line_label(line_no, total_lines)
+        total_lines = max(1, cursor_line)
+        for start_line, text, bbox in page_blocks:
+            rev, label = format_line_label(start_line, total_lines)
             paragraphs.append(
                 Paragraph(
                     idx=idx,
                     page=page_idx,
-                    line_no=line_no,
+                    line_no=start_line,
                     rev_line_no=rev,
                     line_label=label,
                     text=text,

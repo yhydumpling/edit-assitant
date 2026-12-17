@@ -7,79 +7,141 @@ from typing import Any
 
 import httpx
 
-from app.config import KNOWLEDGE_DIR, settings
+from app.config import SKILLS_DIR, settings
 
 
-def _load_static_prefix() -> str:
-    """固定系统提示词前缀，最大化命中 DeepSeek V4 上下文缓存（1/50 价格）。"""
-    redlines = json.loads((KNOWLEDGE_DIR / "ideology_redlines.json").read_text(encoding="utf-8"))
-    cases = json.loads((KNOWLEDGE_DIR / "review_cases.json").read_text(encoding="utf-8"))
-    redline_text = "\n".join(f"{r['id']}. {r['name']}：{r['desc']}" for r in redlines["press_ten_redlines"])
-    extra_text = "\n".join(f"- {x}" for x in redlines["extra_policy_checks"])
-    case_text = "\n".join(f"- [{c['type']}] 误：{c['wrong']} → 正：{c['right']}（{c['reason']}）" for c in cases)
-
-    return (
-        "你是资深出版社高级审读与编校专家，负责学术专著和科普图书的四维精校。"
-        "坚持“可改可不改的坚决不改”，严禁越界重写作者文风。\n\n"
-        "【社级十条导向性红线】\n"
-        f"{redline_text}\n\n"
-        "【附加政策与引进版红线】\n"
-        f"{extra_text}\n\n"
-        "【本社历史审读示范案例】\n"
-        f"{case_text}\n\n"
-        "严格输出合法 JSON，不要附加任何解释性文字。"
-    )
+def load_skills_prompt() -> str:
+    """加载 skills/*/SKILL.md 作为固定缓存前缀（与 dsh 规范兼容，改 Markdown 即生效）。"""
+    parts = [
+        "你是资深出版社高级审读与编校专家。请严格依据下方社级 Skills 规范执行审校与核验，"
+        "严守“可改可不改的坚决不改”，严禁输出原文与建议完全相同的无效修改。\n"
+    ]
+    if SKILLS_DIR.exists():
+        for md in sorted(SKILLS_DIR.glob("*/SKILL.md")):
+            text = md.read_text(encoding="utf-8").strip()
+            # 去掉 YAML frontmatter，保留正文规范
+            text = re.sub(r"^---\s*\n[\s\S]*?\n---\s*\n?", "", text)
+            parts.append(f"\n---\n{text}\n")
+    return "\n".join(parts)
 
 
-CACHED_SYSTEM_PREFIX = _load_static_prefix()
+def _api_url() -> str:
+    base = settings.deepseek_base_url.rstrip("/")
+    return f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+
+
+async def call_tool_with_usage(
+    user_prompt: str,
+    tool_name: str,
+    tool_description: str,
+    parameters_schema: dict[str, Any],
+    *,
+    model: str | None = None,
+    system_prompt: str | None = None,
+    timeout: float = 120.0,
+) -> tuple[dict[str, Any] | None, dict[str, int]]:
+    """
+    通过原生 Function/Tool Calling 获取强结构化 JSON（彻底避免原文含双引号导致的 JSON 解析报错）。
+    若遇到不支持 tool_choice 的中转接口，自动降级为普通对话 + 容错 JSON 解析。
+    """
+    if not settings.deepseek_api_key:
+        return None, {}
+
+    sys_prompt = system_prompt if system_prompt is not None else load_skills_prompt()
+    target_model = model or settings.deepseek_model
+    headers = {
+        "Authorization": f"Bearer {settings.deepseek_api_key}",
+        "Content-Type": "application/json",
+    }
+    payload: dict[str, Any] = {
+        "model": target_model,
+        "messages": [
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool_name,
+                    "description": tool_description,
+                    "parameters": parameters_schema,
+                },
+            }
+        ],
+        "tool_choice": {"type": "function", "function": {"name": tool_name}},
+    }
+
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        resp = await client.post(_api_url(), json=payload, headers=headers)
+        if resp.status_code == 400:
+            # 兼容不支持强制 tool_choice 的第三方端点：降级为纯文本 JSON
+            return await chat_json_with_usage(
+                user_prompt + "\n\n请仅输出严格合法的单个 JSON 对象，字符串内的英文双引号必须转义为 \\\"。",
+                model=target_model,
+                system_prompt=sys_prompt,
+                timeout=timeout,
+            )
+        if resp.status_code >= 400:
+            raise RuntimeError(f"DeepSeek API HTTP {resp.status_code}: {resp.text[:300]}")
+        body = resp.json()
+
+    usage_raw = body.get("usage") or {}
+    usage = {
+        "total_tokens": int(usage_raw.get("total_tokens", 0)),
+        "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
+        "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
+    }
+    msg = body["choices"][0]["message"]
+    tool_calls = msg.get("tool_calls") or []
+    if tool_calls:
+        raw_args = tool_calls[0]["function"].get("arguments", "{}")
+        return _parse_json_safe(raw_args), usage
+    return _parse_json_safe(msg.get("content") or "{}"), usage
 
 
 async def chat_json_with_usage(
     user_prompt: str,
     *,
     model: str | None = None,
-    system_prompt: str = CACHED_SYSTEM_PREFIX,
+    system_prompt: str | None = None,
     timeout: float = 120.0,
 ) -> tuple[Any, dict[str, int]]:
-    """调用 DeepSeek OpenAI 兼容接口，返回 (解析后的JSON, usage字典)。未配置 Key 返回 (None, {})。"""
+    """普通对话 JSON 调用（兼容兜底与填表使用）。"""
     if not settings.deepseek_api_key:
         return None, {}
 
-    base = settings.deepseek_base_url.rstrip("/")
-    url = f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
+    sys_prompt = system_prompt if system_prompt is not None else load_skills_prompt()
     target_model = model or settings.deepseek_model
     payload: dict[str, Any] = {
         "model": target_model,
         "messages": [
-            {"role": "system", "content": system_prompt},
+            {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
-    # 仅非思考/常规模型加 response_format，避免部分端点在默认思考模式下 400 报错
     if "reasoner" not in target_model:
         payload["response_format"] = {"type": "json_object"}
-
     headers = {
         "Authorization": f"Bearer {settings.deepseek_api_key}",
         "Content-Type": "application/json",
     }
 
     async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, json=payload, headers=headers)
+        resp = await client.post(_api_url(), json=payload, headers=headers)
         if resp.status_code == 400 and "response_format" in payload:
-            # 某些兼容端点/思考模式不支持 response_format，自动降级重发一次
             payload.pop("response_format", None)
-            resp = await client.post(url, json=payload, headers=headers)
+            resp = await client.post(_api_url(), json=payload, headers=headers)
         if resp.status_code >= 400:
             raise RuntimeError(f"DeepSeek API HTTP {resp.status_code}: {resp.text[:300]}")
         body = resp.json()
 
-    content = body["choices"][0]["message"].get("content") or ""
-    usage = body.get("usage") or {}
-    return _parse_json_loose(content), {
-        "total_tokens": int(usage.get("total_tokens", 0)),
-        "prompt_tokens": int(usage.get("prompt_tokens", 0)),
-        "completion_tokens": int(usage.get("completion_tokens", 0)),
+    content = body["choices"][0]["message"].get("content") or "{}"
+    usage_raw = body.get("usage") or {}
+    return _parse_json_safe(content), {
+        "total_tokens": int(usage_raw.get("total_tokens", 0)),
+        "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
+        "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
     }
 
 
@@ -87,7 +149,7 @@ async def chat_json(
     user_prompt: str,
     *,
     model: str | None = None,
-    system_prompt: str = CACHED_SYSTEM_PREFIX,
+    system_prompt: str | None = None,
     timeout: float = 120.0,
 ) -> Any:
     data, _ = await chat_json_with_usage(
@@ -97,34 +159,51 @@ async def chat_json(
 
 
 async def test_api_connection() -> dict[str, Any]:
-    """发一条极短测试请求，2秒确认 API Key、Base URL 与模型 ID 是否可用。"""
+    """发一条极短 Tool Calling 测试请求，2秒确认 Key、Base URL 与模型均正常。"""
     if not settings.deepseek_api_key:
         return {"ok": False, "error": "尚未填写 DeepSeek API Key"}
     t0 = time.perf_counter()
     try:
-        data, usage = await chat_json_with_usage(
-            '请直接返回 JSON：{"pong": true}',
-            system_prompt="只返回合法 JSON。",
+        data, usage = await call_tool_with_usage(
+            "请调用 ping_reply 返回 ok=true。",
+            "ping_reply",
+            "返回连通性确认",
+            {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]},
+            system_prompt="你只负责调用工具回复。",
             timeout=25.0,
         )
         ms = round((time.perf_counter() - t0) * 1000)
-        return {
-            "ok": True,
-            "model": settings.deepseek_model,
-            "latency_ms": ms,
-            "usage": usage,
-            "reply": data,
-        }
+        return {"ok": True, "model": settings.deepseek_model, "latency_ms": ms, "usage": usage, "reply": data}
     except Exception as e:
         return {"ok": False, "model": settings.deepseek_model, "error": str(e)}
 
 
-def _parse_json_loose(text: str) -> Any:
-    text = text.strip()
-    if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S)
-    # 兜底提取最外层 JSON 对象
-    m = re.search(r"\{[\s\S]*\}", text)
+def _parse_json_safe(text: str) -> Any:
+    """强容错 JSON 解析：处理代码块、中文引号混入、截断尾部或轻度非法转义。"""
+    if isinstance(text, (dict, list)):
+        return text
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*|\s*```$", "", s, flags=re.S)
+    m = re.search(r"\{[\s\S]*\}", s)
     if m:
-        text = m.group(0)
-    return json.loads(text)
+        s = m.group(0)
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError:
+        # 清理尾逗号与控制字符后再试
+        cleaned = re.sub(r",\s*([}\]])", r"\1", s)
+        cleaned = re.sub(r"[\x00-\x1f]", " ", cleaned)
+        try:
+            return json.loads(cleaned)
+        except json.JSONDecodeError:
+            # 逐条抢救合法的 JSON 子对象，避免整片失败丢弃结果
+            recovered_issues = []
+            for obj_m in re.finditer(r"\{[^{}]*\"wrong_text\"[^{}]*\}", cleaned):
+                try:
+                    recovered_issues.append(json.loads(obj_m.group(0)))
+                except Exception:
+                    continue
+            if recovered_issues:
+                return {"issues": recovered_issues, "claims": []}
+            return {"issues": [], "claims": []}

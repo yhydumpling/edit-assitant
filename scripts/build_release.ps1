@@ -47,7 +47,8 @@ Push-Location $BackendDir
     launcher.py
 Pop-Location
 
-Write-Host "[3/4] 拷贝可编辑知识库、模板目录与使用说明..."
+Write-Host "[3/4] 拷贝可编辑 Skills、知识库、模板目录与使用说明..."
+Copy-Item (Join-Path $Root "skills") (Join-Path $BundleDir "skills") -Recurse -Force
 Copy-Item (Join-Path $Root "knowledge") (Join-Path $BundleDir "knowledge") -Recurse -Force
 Copy-Item (Join-Path $Root "templates") (Join-Path $BundleDir "templates") -Recurse -Force
 @"
