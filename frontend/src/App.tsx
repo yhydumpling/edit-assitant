@@ -27,6 +27,7 @@ export default function App() {
   const [sidebarWidth, setSidebarWidth] = useState(236);
   const [updateInfo, setUpdateInfo] = useState<any>(null);
   const [updating, setUpdating] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<{ percent: number; message: string; phase: string } | null>(null);
   const [updateMsg, setUpdateMsg] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -59,18 +60,48 @@ export default function App() {
   const handleApplyUpdate = async () => {
     if (!updateInfo?.download_url || !updateInfo?.latest_version) return;
     setUpdating(true);
-    setUpdateMsg("正在下载并升级，请稍候...");
+    setUpdateMsg("");
+    setUpdateProgress({ percent: 1, message: "准备下载...", phase: "downloading" });
     try {
       const res = await api.applyUpdate(updateInfo.download_url, updateInfo.latest_version);
-      if (res.ok) {
-        setUpdateMsg(res.message || "更新中，即将自动刷新...");
-        setTimeout(() => window.location.reload(), 6500);
-      } else {
+      if (!res.ok) {
         setUpdateMsg(res.error || "更新失败");
+        setUpdateProgress(null);
         setUpdating(false);
+        return;
       }
+
+      // 每 500ms 轮询下载/解压进度，进入 restarting 后探测新版服务上线即自动刷新页面
+      const timer = setInterval(async () => {
+        try {
+          const p = await api.getUpdateProgress();
+          setUpdateProgress({ percent: p.percent, message: p.message, phase: p.phase });
+          if (p.phase === "error") {
+            clearInterval(timer);
+            setUpdateMsg(p.error || "更新失败");
+            setUpdating(false);
+          } else if (p.phase === "restarting") {
+            clearInterval(timer);
+            const waitNew = setInterval(async () => {
+              try {
+                const h = await fetch("/api/health").then((r) => r.json());
+                if (h?.ok && h.version === updateInfo.latest_version) {
+                  clearInterval(waitNew);
+                  window.location.reload();
+                }
+              } catch {
+                // 新版启动中，继续等待重连
+              }
+            }, 1000);
+          }
+        } catch {
+          // 替换瞬间旧进程已退出，等待新版重连刷新
+          setUpdateProgress({ percent: 100, message: "新版重启中，即将自动刷新...", phase: "restarting" });
+        }
+      }, 500);
     } catch (e: any) {
       setUpdateMsg(e?.message || "更新请求失败");
+      setUpdateProgress(null);
       setUpdating(false);
     }
   };
@@ -204,16 +235,29 @@ export default function App() {
 
             <div className="border-t border-border pt-2.5 space-y-1.5 text-xs">
               <div className="flex items-center justify-between text-muted-foreground">
-                <span>{updateInfo?.current_version || "v0.6.0"}</span>
+                <span>{updateInfo?.current_version || "v0.7.0"}</span>
                 <button onClick={handleCheckUpdate} disabled={updating} className="hover:text-foreground hover:underline">
                   检查更新
                 </button>
               </div>
-              {updateInfo?.has_update && (
-                <Button size="sm" className="w-full" onClick={handleApplyUpdate} disabled={updating}>
-                  <ArrowUpCircle className="w-3.5 h-3.5" />
-                  {updating ? "正在升级..." : `一键升级到 ${updateInfo.latest_version}`}
+              {updateInfo?.has_update && !updating && (
+                <Button size="sm" className="w-full" onClick={handleApplyUpdate}>
+                  <ArrowUpCircle className="w-3.5 h-3.5" /> 一键升级到 {updateInfo.latest_version}
                 </Button>
+              )}
+              {updateProgress && (
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] text-muted-foreground">
+                    <span className="truncate">{updateProgress.message}</span>
+                    <span className="tabular-nums shrink-0 ml-1">{updateProgress.percent}%</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-muted rounded-full overflow-hidden">
+                    <div
+                      style={{ width: `${updateProgress.percent}%` }}
+                      className="h-full bg-primary transition-all duration-300"
+                    />
+                  </div>
+                </div>
               )}
               {updateMsg && <div className="text-[11px] text-muted-foreground leading-snug">{updateMsg}</div>}
             </div>

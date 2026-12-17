@@ -23,7 +23,7 @@ from app.config import (
     is_offpeak_beijing,
     settings,
 )
-from app.updater import check_latest_release, download_and_apply_update
+from app.updater import check_latest_release, get_update_progress, start_update_background
 from app.db import get_conn, init_db, now_iso, row_to_dict
 from app.exporters.ledger_export import export_proofread_log_docx, export_provenance_xlsx
 from app.exporters.pdf_export import export_pdf_revised
@@ -39,7 +39,13 @@ from app.llm.deepseek import test_api_connection
 from app.parsers.document import parse_document
 from app.parsers.pdf_view import extract_text_in_rect, get_pdf_page_overlay, render_pdf_page_png
 from app.pipeline.runner import run_book_pipeline
-from app.skills_manager import list_skills, propose_update_from_feedback, propose_update_from_review, save_skill
+from app.skills_manager import (
+    list_skills,
+    propose_update_from_chat,
+    propose_update_from_feedback,
+    propose_update_from_review,
+    save_skill,
+)
 from app.verify.authority import build_char_diff_html, load_authority_sources, save_authority_sources
 
 init_db()
@@ -120,9 +126,14 @@ async def api_check_update() -> dict[str, Any]:
     return await check_latest_release()
 
 
+@app.get("/api/update/progress")
+def api_update_progress() -> dict[str, Any]:
+    return get_update_progress()
+
+
 @app.post("/api/update/apply")
 async def api_apply_update(body: ApplyUpdateBody) -> dict[str, Any]:
-    return await download_and_apply_update(body.download_url, body.target_version)
+    return await start_update_background(body.download_url, body.target_version)
 
 
 @app.get("/api/settings")
@@ -479,6 +490,11 @@ class SkillSaveBody(BaseModel):
     content: str
 
 
+class SkillChatBody(BaseModel):
+    instruction: str
+    draft_content: str = ""
+
+
 class AuthoritySourceBody(BaseModel):
     name: str
     search_url: str
@@ -501,6 +517,11 @@ def api_list_skills() -> list[dict[str, str]]:
 @app.put("/api/skills/{skill_name}")
 def api_save_skill(skill_name: str, body: SkillSaveBody) -> dict[str, str]:
     return save_skill(skill_name, body.content)
+
+
+@app.post("/api/skills/{skill_name}/chat-edit")
+async def api_chat_edit_skill(skill_name: str, body: SkillChatBody) -> dict[str, Any]:
+    return await propose_update_from_chat(skill_name, body.instruction, body.draft_content)
 
 
 @app.post("/api/skills/{skill_name}/learn-review")

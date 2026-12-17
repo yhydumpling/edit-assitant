@@ -118,3 +118,36 @@ async def propose_update_from_feedback(
     if not isinstance(res, dict) or not res.get("updated_content"):
         return {"ok": False, "error": "模型未返回有效优化建议，请重试"}
     return {"ok": True, "skill_name": skill_name, **res}
+
+
+async def propose_update_from_chat(
+    skill_name: str,
+    instruction: str,
+    draft_content: str = "",
+) -> dict[str, Any]:
+    """通过自然语言与大模型对话来增删改 SKILL.md，编辑无需手工编辑 Markdown。"""
+    md_path = SKILLS_DIR / skill_name / "SKILL.md"
+    base_content = draft_content.strip() or (
+        md_path.read_text(encoding="utf-8")
+        if md_path.exists()
+        else f"---\nname: {skill_name}\ndescription: 社级编校规范\n---\n"
+    )
+    if not settings.deepseek_api_key:
+        return {"ok": False, "error": "请先在“白名单与配置”中配置 DeepSeek API Key"}
+
+    prompt = (
+        f"编辑希望通过自然语言修改 `{skill_name}/SKILL.md` 规范，请严格按其意图精准增删改：\n"
+        f"【编辑的要求】\n{instruction}\n\n"
+        f"【当前规范内容】\n{base_content}\n\n"
+        "请保持规范简洁清晰、保留 YAML frontmatter，并调用 submit_skill_update 返回修改说明与更新后的完整内容。"
+    )
+    res, _ = await call_tool_with_usage(
+        prompt,
+        "submit_skill_update",
+        "提交按编辑对话要求修改后的完整 SKILL.md 与改动清单",
+        SKILL_UPDATE_SCHEMA,
+        system_prompt="你是出版编校规范助手，专门根据编辑的自然语言指令精准增删改 SKILL.md，绝不擅自改动未提及的规则。",
+    )
+    if not isinstance(res, dict) or not res.get("updated_content"):
+        return {"ok": False, "error": "模型未返回有效修改结果，请换种说法重试"}
+    return {"ok": True, "skill_name": skill_name, **res}

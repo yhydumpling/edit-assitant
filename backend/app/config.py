@@ -40,7 +40,7 @@ def _load_dotenv() -> None:
 _load_dotenv()
 
 
-APP_VERSION = "v0.6.0"
+APP_VERSION = "v0.7.0"
 GITHUB_REPO = "yhydumpling/edit-assitant"
 
 class Settings:

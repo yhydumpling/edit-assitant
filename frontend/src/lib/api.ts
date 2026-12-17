@@ -107,6 +107,24 @@ export const api = {
       `/api/skills/${skillName}/learn-feedback?book_id=${bookId}`,
       { method: "POST" }
     ),
+  chatEditSkill: (skillName: string, instruction: string, draft_content = "") =>
+    request<{ ok: boolean; summary?: string; changes?: string[]; updated_content?: string; error?: string }>(
+      `/api/skills/${skillName}/chat-edit`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ instruction, draft_content }),
+      }
+    ),
+  getUpdateProgress: () =>
+    request<{
+      phase: "idle" | "downloading" | "extracting" | "restarting" | "error";
+      percent: number;
+      downloaded_mb: number;
+      total_mb: number;
+      message: string;
+      error: string;
+    }>("/api/update/progress"),
   listAuthoritySources: () => request<any[]>("/api/authority-sources"),
   addAuthoritySource: (body: Record<string, any>) =>
     request<any[]>("/api/authority-sources", {
