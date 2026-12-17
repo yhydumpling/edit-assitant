@@ -8,6 +8,9 @@ export interface Book {
   done_chunks: number;
   page_count: number;
   char_count: number;
+  api_calls?: number;
+  total_tokens?: number;
+  last_error?: string;
   profile: Record<string, any>;
   metrics?: Record<string, any>;
   created_at: string;
@@ -90,6 +93,9 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
+  testApi: () => request<{ ok: boolean; model?: string; latency_ms?: number; usage?: any; error?: string }>("/api/settings/test", { method: "POST" }),
+  rerunBook: (bookId: number) => request<{ started: boolean }>(`/api/books/${bookId}/run`, { method: "POST" }),
+  openExportsFolder: () => request<{ ok: boolean; exports_dir: string }>("/api/exports/open-folder", { method: "POST" }),
   exportUrl: (bookId: number, kind: string) => `/api/books/${bookId}/export/${kind}`,
   listTemplates: () => request<any[]>("/api/templates"),
   uploadTemplate: (template: File, example?: File | null, name = "") => {

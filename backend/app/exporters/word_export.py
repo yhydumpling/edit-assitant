@@ -93,3 +93,21 @@ def export_word_revised(
     out.parent.mkdir(parents=True, exist_ok=True)
     doc.save(out)
     return out
+
+
+def export_paragraphs_to_word(
+    paragraphs: list[dict],
+    issues: list[dict],
+    output_path: str | Path,
+    *,
+    track_changes: bool = True,
+    author: str = "Editorial-AI",
+) -> Path:
+    """将纯文本/结构化段落导出为带原生红线修订或净稿的 Word 文件。"""
+    doc = Document()
+    for p in paragraphs:
+        doc.add_paragraph(p["text"])
+    tmp_path = Path(output_path)
+    tmp_path.parent.mkdir(parents=True, exist_ok=True)
+    doc.save(tmp_path)
+    return export_word_revised(tmp_path, issues, tmp_path, track_changes=track_changes, author=author)

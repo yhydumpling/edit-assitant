@@ -108,6 +108,14 @@ def init_db(db_path=None) -> None:
     path = db_path or DB_PATH
     with sqlite3.connect(path) as conn:
         conn.executescript(SCHEMA)
+        # 轻量平滑升级旧库字段（零迁移框架）
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(books)")}
+        if "api_calls" not in cols:
+            conn.execute("ALTER TABLE books ADD COLUMN api_calls INTEGER NOT NULL DEFAULT 0")
+        if "total_tokens" not in cols:
+            conn.execute("ALTER TABLE books ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0")
+        if "last_error" not in cols:
+            conn.execute("ALTER TABLE books ADD COLUMN last_error TEXT NOT NULL DEFAULT ''")
 
 
 @contextmanager

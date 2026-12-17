@@ -24,7 +24,7 @@ from app.config import (
 from app.db import get_conn, init_db, now_iso, row_to_dict
 from app.exporters.ledger_export import export_proofread_log_docx, export_provenance_xlsx
 from app.exporters.pdf_export import export_pdf_revised
-from app.exporters.word_export import export_word_revised
+from app.exporters.word_export import export_paragraphs_to_word, export_word_revised
 from app.forms.book_forms import compute_book_metrics, generate_form
 from app.forms.universal_filler import (
     extract_example_text,
@@ -32,6 +32,7 @@ from app.forms.universal_filler import (
     render_filled_template,
     scan_template_slots,
 )
+from app.llm.deepseek import test_api_connection
 from app.parsers.document import parse_document
 from app.pipeline.runner import run_book_pipeline
 
@@ -59,6 +60,7 @@ class BatchAcceptBody(BaseModel):
 
 class SettingsBody(BaseModel):
     deepseek_api_key: str | None = None
+    deepseek_base_url: str | None = None
     deepseek_model: str | None = None
     deepseek_pro_model: str | None = None
     prefer_offpeak: bool | None = None
@@ -79,6 +81,7 @@ def health() -> dict[str, Any]:
         "model": settings.deepseek_model,
         "has_api_key": bool(settings.deepseek_api_key),
         "is_offpeak_now": is_offpeak_beijing(),
+        "exports_dir": str(EXPORTS_DIR),
     }
 
 
@@ -86,11 +89,13 @@ def health() -> dict[str, Any]:
 def get_settings() -> dict[str, Any]:
     return {
         "has_api_key": bool(settings.deepseek_api_key),
+        "deepseek_base_url": settings.deepseek_base_url,
         "deepseek_model": settings.deepseek_model,
         "deepseek_pro_model": settings.deepseek_pro_model,
         "prefer_offpeak": settings.prefer_offpeak,
         "search_provider": settings.search_provider,
         "is_offpeak_now": is_offpeak_beijing(),
+        "exports_dir": str(EXPORTS_DIR),
     }
 
 
@@ -98,6 +103,8 @@ def get_settings() -> dict[str, Any]:
 def update_settings(body: SettingsBody) -> dict[str, Any]:
     if body.deepseek_api_key is not None:
         settings.deepseek_api_key = body.deepseek_api_key.strip()
+    if body.deepseek_base_url:
+        settings.deepseek_base_url = body.deepseek_base_url.strip().rstrip("/")
     if body.deepseek_model:
         settings.deepseek_model = body.deepseek_model.strip()
     if body.deepseek_pro_model:
@@ -110,6 +117,20 @@ def update_settings(body: SettingsBody) -> dict[str, Any]:
         settings.search_api_key = body.search_api_key.strip()
     settings.save()
     return get_settings()
+
+
+@app.post("/api/settings/test")
+async def test_settings_api() -> dict[str, Any]:
+    return await test_api_connection()
+
+
+@app.post("/api/exports/open-folder")
+def open_exports_folder() -> dict[str, Any]:
+    import os
+    EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    if hasattr(os, "startfile"):
+        os.startfile(str(EXPORTS_DIR))
+    return {"ok": True, "exports_dir": str(EXPORTS_DIR)}
 
 
 @app.get("/api/books")
@@ -262,17 +283,20 @@ def export_artifact(book_id: int, export_kind: str, track_changes: bool = True):
         book = row_to_dict(conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone())
         if not book:
             raise HTTPException(404, "书目不存在")
+        paras = [dict(r) for r in conn.execute("SELECT * FROM paragraphs WHERE book_id = ? ORDER BY idx", (book_id,))]
         issues = [dict(r) for r in conn.execute("SELECT * FROM issues WHERE book_id = ? ORDER BY para_idx, id", (book_id,))]
         logs = [dict(r) for r in conn.execute("SELECT * FROM provenance_logs WHERE book_id = ? ORDER BY id", (book_id,))]
 
     stem = book["title"]
-    if export_kind == "revised":
+    if export_kind in ("revised", "revised_clean"):
+        use_track = export_kind == "revised" and track_changes
+        suffix = "留痕修订" if use_track else "改后净稿"
         if book["file_type"] == "docx":
-            out = export_word_revised(book["file_path"], issues, EXPORTS_DIR / f"{book_id}_{stem}_留痕修订.docx", track_changes=track_changes)
-        elif book["file_type"] == "pdf":
+            out = export_word_revised(book["file_path"], issues, EXPORTS_DIR / f"{book_id}_{stem}_{suffix}.docx", track_changes=use_track)
+        elif book["file_type"] == "pdf" and use_track:
             out = export_pdf_revised(book["file_path"], issues, EXPORTS_DIR / f"{book_id}_{stem}_直改留痕.pdf")
         else:
-            out = export_proofread_log_docx(book, issues, EXPORTS_DIR / f"{book_id}_{stem}_改稿记录.docx")
+            out = export_paragraphs_to_word(paras, issues, EXPORTS_DIR / f"{book_id}_{stem}_{suffix}.docx", track_changes=use_track)
     elif export_kind == "proofread_log":
         out = export_proofread_log_docx(book, issues, EXPORTS_DIR / f"{book_id}_{stem}_校对工作记录表.docx")
     elif export_kind == "provenance":

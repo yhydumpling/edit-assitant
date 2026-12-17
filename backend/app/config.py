@@ -65,6 +65,7 @@ class Settings:
         ensure_dirs()
         data = {
             "deepseek_api_key": self.deepseek_api_key,
+            "deepseek_base_url": self.deepseek_base_url,
             "deepseek_model": self.deepseek_model,
             "deepseek_pro_model": self.deepseek_pro_model,
             "prefer_offpeak": self.prefer_offpeak,

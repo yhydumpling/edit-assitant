@@ -5,7 +5,7 @@ import json
 
 from app.config import settings
 from app.db import get_conn, get_ignored_sets, now_iso
-from app.llm.deepseek import chat_json
+from app.llm.deepseek import chat_json_with_usage
 from app.models import IssueDraft, Paragraph
 from app.rules.l1_engine import make_fingerprint, run_l1_rules
 from app.verify.authority import build_char_diff_html, extract_claims_l2, verify_claim_l3
@@ -57,10 +57,10 @@ async def _run_l3_proofread(
     chunk: list[Paragraph],
     ignored_fps: set[str],
     whitelist_terms: set[str],
-) -> list[IssueDraft]:
-    """L3 全文深度精校（错别字、语病、逻辑、社级十条导向、引进版规范）。"""
+) -> tuple[list[IssueDraft], int, int]:
+    """L3 全文深度精校，返回 (issues, api_calls, tokens)。"""
     if not settings.deepseek_api_key:
-        return []
+        return [], 0, 0
 
     para_map = {p.idx: p for p in chunk}
     body = "\n".join(f"[{p.idx}] {p.text}" for p in chunk)
@@ -73,9 +73,10 @@ async def _run_l3_proofread(
         "\"suggest_text\": \"建议改为\", \"reason\": \"简明理由与依据\"}]}\n\n"
         f"{body}"
     )
-    res = await chat_json(prompt, model=settings.deepseek_model)
+    res, usage = await chat_json_with_usage(prompt, model=settings.deepseek_model)
+    tokens = usage.get("total_tokens", 0)
     if not isinstance(res, dict):
-        return []
+        return [], 1, tokens
 
     out: list[IssueDraft] = []
     for item in res.get("issues", []):
@@ -102,11 +103,11 @@ async def _run_l3_proofread(
                 context_fp=fp,
             )
         )
-    return out
+    return out, 1, tokens
 
 
 async def run_book_pipeline(book_id: int) -> None:
-    """L1 → L2 → L3 全书串联异步流水线（按片写入 SQLite，支持边跑边审）。"""
+    """L1 → L2 → L3 全书串联异步流水线（记录 API 调用次数、Token 与异常信息，绝不静默吞错）。"""
     with get_conn() as conn:
         rows = conn.execute(
             "SELECT * FROM paragraphs WHERE book_id = ? ORDER BY idx", (book_id,)
@@ -126,7 +127,7 @@ async def run_book_pipeline(book_id: int) -> None:
             "DELETE FROM issues WHERE book_id = ? AND status = 'pending'", (book_id,)
         )
         conn.execute(
-            "UPDATE books SET status = 'running', total_chunks = ?, done_chunks = 0 WHERE id = ?",
+            "UPDATE books SET status = 'running', total_chunks = ?, done_chunks = 0, api_calls = 0, total_tokens = 0, last_error = '' WHERE id = ?",
             (len(chunks), book_id),
         )
 
@@ -137,39 +138,72 @@ async def run_book_pipeline(book_id: int) -> None:
 
     # 2. 按切片并发推进 L2（权威声明抽取）+ L3（权威库核验 + DeepSeek-Flash 精校）
     para_map = {p.idx: p for p in paragraphs}
-    for done_idx, chunk in enumerate(chunks, start=1):
-        claims = await extract_claims_l2(chunk)
-        l3_proof = await _run_l3_proofread(chunk, ignored_fps, whitelist_terms)
+    total_calls = 0
+    total_tokens = 0
+    errors: list[str] = []
 
-        verify_tasks = [
-            verify_claim_l3(c, para_map[c.para_idx], ignored_fps, whitelist_terms)
-            for c in claims
-            if c.para_idx in para_map
-        ]
-        verify_results = await asyncio.gather(*verify_tasks) if verify_tasks else []
+    try:
+        for done_idx, chunk in enumerate(chunks, start=1):
+            claims = []
+            l3_proof = []
+            try:
+                claims = await extract_claims_l2(chunk)
+                if settings.deepseek_api_key:
+                    total_calls += 1
+            except Exception as e:
+                errors.append(f"L2抽取失败: {e}")
+
+            try:
+                l3_proof, calls, toks = await _run_l3_proofread(chunk, ignored_fps, whitelist_terms)
+                total_calls += calls
+                total_tokens += toks
+            except Exception as e:
+                errors.append(f"L3精校失败: {e}")
+
+            verify_results = []
+            if claims:
+                try:
+                    verify_tasks = [
+                        verify_claim_l3(c, para_map[c.para_idx], ignored_fps, whitelist_terms)
+                        for c in claims
+                        if c.para_idx in para_map
+                    ]
+                    verify_results = await asyncio.gather(*verify_tasks)
+                except Exception as e:
+                    errors.append(f"权威核验失败: {e}")
+
+            with get_conn() as conn:
+                _save_issues(conn, book_id, l3_proof)
+                for v_issue, prov in verify_results:
+                    issue_id = 0
+                    if v_issue:
+                        issue_id = _save_issues(conn, book_id, [v_issue])[0]
+                    conn.execute(
+                        """
+                        INSERT INTO provenance_logs (
+                            book_id, issue_id, claim_type, claim_text, decontextualized,
+                            route_source, source_url, source_title, official_excerpt, verdict, verified_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            book_id, issue_id, prov["claim_type"], prov["claim_text"],
+                            prov["decontextualized"], prov["route_source"], prov["source_url"],
+                            prov["source_title"], prov["official_excerpt"], prov["verdict"], now_iso(),
+                        ),
+                    )
+                conn.execute(
+                    "UPDATE books SET done_chunks = ?, api_calls = ?, total_tokens = ?, last_error = ? WHERE id = ?",
+                    (done_idx, total_calls, total_tokens, " | ".join(errors[:2]), book_id),
+                )
 
         with get_conn() as conn:
-            _save_issues(conn, book_id, l3_proof)
-            for v_issue, prov in verify_results:
-                issue_id = 0
-                if v_issue:
-                    issue_id = _save_issues(conn, book_id, [v_issue])[0]
-                conn.execute(
-                    """
-                    INSERT INTO provenance_logs (
-                        book_id, issue_id, claim_type, claim_text, decontextualized,
-                        route_source, source_url, source_title, official_excerpt, verdict, verified_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        book_id, issue_id, prov["claim_type"], prov["claim_text"],
-                        prov["decontextualized"], prov["route_source"], prov["source_url"],
-                        prov["source_title"], prov["official_excerpt"], prov["verdict"], now_iso(),
-                    ),
-                )
             conn.execute(
-                "UPDATE books SET done_chunks = ? WHERE id = ?", (done_idx, book_id)
+                "UPDATE books SET status = 'completed', api_calls = ?, total_tokens = ?, last_error = ? WHERE id = ?",
+                (total_calls, total_tokens, " | ".join(errors[:2]), book_id),
             )
-
-    with get_conn() as conn:
-        conn.execute("UPDATE books SET status = 'completed' WHERE id = ?", (book_id,))
+    except Exception as e:
+        with get_conn() as conn:
+            conn.execute(
+                "UPDATE books SET status = 'error', last_error = ? WHERE id = ?",
+                (str(e)[:400], book_id),
+            )
