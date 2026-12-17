@@ -269,7 +269,7 @@ export function SkillsAndSources({ activeBookId }: { activeBookId: number | null
             placeholder={`对 AI 说出要增删改的 ${activeSkillName} 规则，回车发送...`}
             disabled={busy}
           />
-          <Button type="submit" size="sm" disabled={busy || !chatInput.trim()}>
+          <Button type="submit" size="sm" className="shrink-0 whitespace-nowrap" disabled={busy || !chatInput.trim()}>
             <Send className="w-3.5 h-3.5" /> 发送
           </Button>
         </form>
