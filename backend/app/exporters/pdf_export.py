@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 
@@ -44,7 +45,11 @@ def export_pdf_revised(
         if not wrong:
             continue
 
-        rects = _find_highlight_rects(page, wrong)
+        saved_bbox = json.loads(item.get("bbox_json") or "null") if isinstance(item.get("bbox_json"), str) else item.get("bbox")
+        if isinstance(saved_bbox, list) and len(saved_bbox) == 4:
+            rects = [fitz.Rect(*saved_bbox)]
+        else:
+            rects = _find_highlight_rects(page, wrong)
         note_lines = [
             f"#{idx}【{item['category']}】",
             f"原文：{wrong}",
@@ -57,8 +62,13 @@ def export_pdf_revised(
 
         if rects:
             hl = page.add_highlight_annot(rects)
-            # 权威核验用柔橙，普通编校用醒目柔黄
-            color = (1.0, 0.78, 0.35) if item["category"] == "权威在线核验" else (1.0, 0.94, 0.38)
+            # 人工修改用柔绿、权威核验用柔橙、普通 AI 编校用醒目柔黄
+            if item.get("stage") == "人工":
+                color = (0.62, 0.94, 0.72)
+            elif item["category"] == "权威在线核验":
+                color = (1.0, 0.78, 0.35)
+            else:
+                color = (1.0, 0.94, 0.38)
             hl.set_colors(stroke=color)
             hl.set_info(title=f"Editorial-AI #{idx}", content=note)
             hl.update()

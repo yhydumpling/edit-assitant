@@ -221,6 +221,41 @@ class TestEditorialCore(unittest.TestCase):
         self.assertGreater(cost, 0.0)
         self.assertLess(cost, 2.0)
 
+    def test_pdf_view_extract_rect_and_manual_export(self) -> None:
+        import json
+        import fitz
+        from app.exporters.pdf_export import export_pdf_revised
+        from app.parsers.pdf_view import extract_text_in_rect, get_pdf_page_overlay, render_pdf_page_png
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path = Path(tmp) / "book.pdf"
+            doc = fitz.open()
+            page = doc.new_page(width=400, height=600)
+            page.insert_text((50, 100), "Hello Editorial AI Manual Check", fontsize=14)
+            doc.save(pdf_path)
+            doc.close()
+
+            png = render_pdf_page_png(pdf_path, 1, scale=1.2)
+            self.assertTrue(png.startswith(b"\x89PNG"))
+
+            ext = extract_text_in_rect(pdf_path, 1, [45, 80, 280, 115])
+            self.assertIn("Editorial", ext["text"])
+
+            manual_issue = {
+                "id": 99, "page": 1, "line_label": ext["line_label"], "status": "manual",
+                "severity": "high", "category": "人工修改", "stage": "人工",
+                "wrong_text": "Manual", "suggest_text": "Human", "manual_text": "Human",
+                "reason": "编辑手动修改", "bbox_json": json.dumps(ext["bbox"]),
+            }
+            overlay = get_pdf_page_overlay(pdf_path, 1, [manual_issue])
+            self.assertEqual(len(overlay["highlights"]), 1)
+
+            out_pdf = export_pdf_revised(pdf_path, [manual_issue], Path(tmp) / "traced.pdf")
+            out_doc = fitz.open(out_pdf)
+            annots = list(out_doc[0].annots() or [])
+            out_doc.close()
+            self.assertEqual(len(annots), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

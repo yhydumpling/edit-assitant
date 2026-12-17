@@ -44,6 +44,7 @@ export interface IssueRow {
   diff_html: string;
   status: "pending" | "accepted" | "rejected" | "manual";
   manual_text: string;
+  bbox_json?: string;
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {
@@ -67,6 +68,42 @@ export const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action, manual_text, whitelist_scope }),
     }),
+  createManualIssue: (
+    bookId: number,
+    payload: {
+      page: number;
+      line_label: string;
+      para_idx?: number;
+      wrong_text: string;
+      suggest_text: string;
+      reason?: string;
+      bbox?: number[] | null;
+    }
+  ) =>
+    request<IssueRow>(`/api/books/${bookId}/issues/manual`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
+  deleteIssue: (id: number) => request<{ ok: boolean }>(`/api/issues/${id}`, { method: "DELETE" }),
+  pdfPageImgUrl: (bookId: number, page: number, scale = 1.6) =>
+    `/api/books/${bookId}/pdf/page/${page}?scale=${scale}`,
+  getPdfOverlay: (bookId: number, page: number) =>
+    request<{
+      page: number;
+      width: number;
+      height: number;
+      highlights: { issue_id: number; status: string; severity: string; category: string; stage: string; rects: number[][] }[];
+    }>(`/api/books/${bookId}/pdf/page/${page}/overlay`),
+  extractPdfRect: (bookId: number, page: number, rect: number[]) =>
+    request<{ text: string; page: number; line_label: string; bbox: number[] }>(
+      `/api/books/${bookId}/pdf/extract-rect`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ page, rect }),
+      }
+    ),
   batchAccept: (bookId: number) =>
     request<{ updated: number }>(`/api/books/${bookId}/batch-accept`, {
       method: "POST",

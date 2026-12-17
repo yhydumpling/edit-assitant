@@ -6,14 +6,17 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  Highlighter,
   Minus,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
+  Trash2,
   X,
 } from "lucide-react";
 import { api, Book, IssueRow, ParagraphRow } from "@/lib/api";
+import { PdfOriginalViewer } from "./PdfOriginalViewer";
 import { Button, Input } from "./ui/primitives";
 
 interface Props {
@@ -23,24 +26,48 @@ interface Props {
   onRefresh: () => void;
 }
 
+interface NewManualDraft {
+  page: number;
+  line_label: string;
+  para_idx: number;
+  wrong_text: string;
+  suggest_text: string;
+  reason: string;
+  bbox: number[] | null;
+}
+
 export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
+  const isPdf = book.file_type === "pdf";
   const [statusTab, setStatusTab] = useState<"pending" | "approved" | "rejected">("pending");
-  const [cleanReadMode, setCleanReadMode] = useState(false); // false=高亮标注模式，true=改后净稿预览
+  const [rightMode, setRightMode] = useState<"original" | "text" | "clean">(isPdf ? "original" : "text");
+  const [annotateMode, setAnnotateMode] = useState(false);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [categoryFilter, setCategoryFilter] = useState<string>("全部");
   const [manualMode, setManualMode] = useState(false);
   const [manualText, setManualText] = useState("");
+  const [newDraft, setNewDraft] = useState<NewManualDraft | null>(null);
   const [rerunning, setRerunning] = useState(false);
   const [notice, setNotice] = useState("");
+  const [overlayVersion, setOverlayVersion] = useState(0);
+  const [pageJump, setPageJump] = useState("");
+  const [targetPageTrigger, setTargetPageTrigger] = useState<{ page: number; seq: number } | null>(null);
 
-  // 可自由拖拽调整左右宽度、左侧上下注释高度与阅读字号
+  // 可自由拖拽调整左右宽度、左侧上下注释高度与缩放比例
   const [leftWidthPct, setLeftWidthPct] = useState(32);
-  const [listHeightPct, setListHeightPct] = useState(52);
-  const [fontSize, setFontSize] = useState(16);
+  const [listHeightPct, setListHeightPct] = useState(50);
+  const [zoomPct, setZoomPct] = useState(100);
 
   const splitContainerRef = useRef<HTMLDivElement>(null);
   const leftColRef = useRef<HTMLDivElement>(null);
   const paraRefs = useRef<Record<number, HTMLParagraphElement | null>>({});
+
+  // 切换书稿时默认恢复对应最优视图
+  React.useEffect(() => {
+    setRightMode(book.file_type === "pdf" ? "original" : "text");
+    setSelectedId(null);
+    setNewDraft(null);
+    setAnnotateMode(false);
+  }, [book.id, book.file_type]);
 
   const categories = useMemo(
     () => ["全部", ...Array.from(new Set(issues.map((i) => i.category)))],
@@ -68,7 +95,6 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
     });
   }, [issues, categoryFilter, statusTab]);
 
-  // 当前激活注释（可直接来自列表点击或正文高亮点击）
   const activeIssue = useMemo(() => {
     if (selectedId !== null) {
       const exact = issues.find((i) => i.id === selectedId);
@@ -77,7 +103,6 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
     return filteredIssues[0] || null;
   }, [issues, filteredIssues, selectedId]);
 
-  // 按段落索引分组全部问题，便于整本正文流畅高亮渲染
   const issuesByPara = useMemo(() => {
     const map = new Map<number, IssueRow[]>();
     for (const iss of issues) {
@@ -93,18 +118,30 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
     setTimeout(() => setNotice(""), 4500);
   };
 
-  const scrollToParagraph = (paraIdx: number) => {
-    const node = paraRefs.current[paraIdx];
-    if (node) {
-      node.scrollIntoView({ behavior: "smooth", block: "center" });
+  const jumpToIssueLocation = (iss: IssueRow) => {
+    if (isPdf && rightMode === "original") {
+      setTargetPageTrigger({ page: iss.page, seq: Date.now() });
+    } else {
+      const node = paraRefs.current[iss.para_idx];
+      if (node) node.scrollIntoView({ behavior: "smooth", block: "center" });
     }
   };
 
   const selectIssue = (iss: IssueRow, scroll = true) => {
+    setNewDraft(null);
     setSelectedId(iss.id);
     setManualMode(false);
     setManualText(iss.status === "manual" ? iss.manual_text : iss.suggest_text);
-    if (scroll) scrollToParagraph(iss.para_idx);
+    if (scroll) jumpToIssueLocation(iss);
+  };
+
+  const selectIssueById = (issueId: number) => {
+    const iss = issues.find((i) => i.id === issueId);
+    if (!iss) return;
+    if (iss.status === "pending") setStatusTab("pending");
+    else if (iss.status === "rejected") setStatusTab("rejected");
+    else setStatusTab("approved");
+    selectIssue(iss, false);
   };
 
   const startHorizontalDrag = (e: React.MouseEvent) => {
@@ -131,7 +168,7 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
     const rect = col.getBoundingClientRect();
     const onMove = (ev: MouseEvent) => {
       const pct = ((ev.clientY - rect.top) / rect.height) * 100;
-      setListHeightPct(Math.max(24, Math.min(76, pct)));
+      setListHeightPct(Math.max(22, Math.min(76, pct)));
     };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
@@ -147,12 +184,82 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
     const nextItem = filteredIssues[curIdx + 1] || filteredIssues[curIdx - 1] || null;
     await api.actIssue(activeIssue.id, action, action === "manual" ? manualText : "", whitelistScope);
     setManualMode(false);
+    setOverlayVersion((v) => v + 1);
     if (nextItem) {
       setSelectedId(nextItem.id);
-      scrollToParagraph(nextItem.para_idx);
+      jumpToIssueLocation(nextItem);
     } else {
       setSelectedId(null);
     }
+    onRefresh();
+  };
+
+  const handlePdfBoxDrawn = async (pageNum: number, pdfRect: number[]) => {
+    try {
+      const extracted = await api.extractPdfRect(book.id, pageNum, pdfRect);
+      setNewDraft({
+        page: pageNum,
+        line_label: extracted.line_label,
+        para_idx: 0,
+        wrong_text: extracted.text,
+        suggest_text: extracted.text,
+        reason: "人工编校修改",
+        bbox: extracted.bbox,
+      });
+    } catch {
+      setNewDraft({
+        page: pageNum,
+        line_label: "1",
+        para_idx: 0,
+        wrong_text: "",
+        suggest_text: "",
+        reason: "人工编校修改",
+        bbox: pdfRect,
+      });
+    }
+  };
+
+  const handleTextSelectionInPara = (para: ParagraphRow) => {
+    const sel = window.getSelection()?.toString().trim();
+    if (!sel || sel.length < 1 || sel.length > 200) return;
+    if (!para.text.includes(sel)) return;
+    setNewDraft({
+      page: para.page,
+      line_label: para.line_label,
+      para_idx: para.idx,
+      wrong_text: sel,
+      suggest_text: sel,
+      reason: "人工编校修改",
+      bbox: null,
+    });
+  };
+
+  const handleSaveManualDraft = async () => {
+    if (!newDraft || !newDraft.wrong_text.trim()) {
+      showNotice("请填写框选处的原文内容（若是图片内错字请手动输入原词）");
+      return;
+    }
+    const created = await api.createManualIssue(book.id, {
+      page: newDraft.page,
+      line_label: newDraft.line_label,
+      para_idx: newDraft.para_idx,
+      wrong_text: newDraft.wrong_text.trim(),
+      suggest_text: newDraft.suggest_text.trim(),
+      reason: newDraft.reason.trim() || "人工编校修改",
+      bbox: newDraft.bbox,
+    });
+    setNewDraft(null);
+    setStatusTab("approved");
+    setSelectedId(created.id);
+    setOverlayVersion((v) => v + 1);
+    showNotice(`已添加人工修改（第 ${created.page} 页），导出留痕稿与校对表时将自动包含`);
+    onRefresh();
+  };
+
+  const handleDeleteManualIssue = async (id: number) => {
+    await api.deleteIssue(id);
+    setSelectedId(null);
+    setOverlayVersion((v) => v + 1);
     onRefresh();
   };
 
@@ -161,7 +268,8 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
     try {
       await api.rerunBook(book.id);
       setStatusTab("pending");
-      showNotice("已启动 AI 重新审校（4 路并发 + Skills 交叉核验），结果将实时高亮呈现");
+      setOverlayVersion((v) => v + 1);
+      showNotice("已启动 AI 重新审校（4 路并发 + Skills 交叉核验）");
       onRefresh();
     } finally {
       setRerunning(false);
@@ -192,15 +300,11 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
     showNotice("已复制全部改后净稿到剪贴板");
   };
 
-  // 将单个自然段渲染为带可点击高亮标注的连贯原文
   const renderParagraphInline = (para: ParagraphRow) => {
-    if (cleanReadMode) {
-      return applyParaEditsPlain(para);
-    }
+    if (rightMode === "clean") return applyParaEditsPlain(para);
     const list = issuesByPara.get(para.idx);
     if (!list || list.length === 0) return para.text;
 
-    // 计算段落内不重叠的高亮区间
     type Span = { start: number; end: number; issue: IssueRow };
     const spans: Span[] = [];
     for (const iss of list) {
@@ -224,15 +328,14 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
       const target = iss.status === "manual" ? iss.manual_text : iss.suggest_text;
 
       if (iss.status === "accepted" || iss.status === "manual") {
-        // 已通过项：原位温和展示改后效果（点击仍可在左侧批注区查看或撤销）
         nodes.push(
           <span
             key={iss.id}
-            onClick={() => {
+            onClick={(e) => {
+              e.stopPropagation();
               setStatusTab("approved");
               selectIssue(iss, false);
             }}
-            title={`已修改（原：${iss.wrong_text}）· 点击查看注释`}
             className={`cursor-pointer rounded px-0.5 transition-all ${
               isSelected ? "ring-2 ring-primary bg-emerald-100" : "bg-emerald-50 border-b border-emerald-400 hover:bg-emerald-100"
             }`}
@@ -248,7 +351,6 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
           </span>
         );
       } else {
-        // 待审项：醒目高亮标注，点击在左侧独立注释区展开详情（绝不遮挡正文）
         const hlClass =
           iss.severity === "high"
             ? "bg-red-100/90 border-b-2 border-red-400 hover:bg-red-200/80"
@@ -256,11 +358,11 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
         nodes.push(
           <mark
             key={iss.id}
-            onClick={() => {
+            onClick={(e) => {
+              e.stopPropagation();
               if (iss.status === "pending") setStatusTab("pending");
               selectIssue(iss, false);
             }}
-            title={`【${iss.category}】点击查看注释`}
             className={`cursor-pointer rounded px-0.5 text-foreground transition-all ${hlClass} ${
               isSelected ? "ring-2 ring-primary font-medium" : ""
             }`}
@@ -274,6 +376,8 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
     if (cursor < para.text.length) nodes.push(para.text.slice(cursor));
     return nodes;
   };
+
+  const fontSize = Math.round(16 * (zoomPct / 100));
 
   return (
     <div className="flex flex-col h-[calc(100vh-2.5rem)] gap-2">
@@ -291,34 +395,71 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
           </select>
 
           <div className="inline-flex rounded-md border border-border overflow-hidden text-xs">
+            {isPdf && (
+              <button
+                onClick={() => setRightMode("original")}
+                className={`px-2.5 py-1 font-medium ${rightMode === "original" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
+              >
+                原版PDF
+              </button>
+            )}
             <button
-              onClick={() => setCleanReadMode(false)}
-              className={`px-2.5 py-1 font-medium ${!cleanReadMode ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
+              onClick={() => setRightMode("text")}
+              className={`px-2.5 py-1 font-medium ${rightMode === "text" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
             >
-              高亮审校
+              {isPdf ? "文本视图" : "原文标注"}
             </button>
             <button
-              onClick={() => setCleanReadMode(true)}
-              className={`px-2.5 py-1 font-medium ${cleanReadMode ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
+              onClick={() => setRightMode("clean")}
+              className={`px-2.5 py-1 font-medium ${rightMode === "clean" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
             >
               改后净稿
             </button>
           </div>
 
-          <span className="text-xs text-muted-foreground">
-            AI <b className="text-foreground">{book.api_calls ?? 0}</b>次
-            {(book.est_cost_rmb ?? 0) > 0 ? ` · 约 ¥${(book.est_cost_rmb ?? 0).toFixed(2)}` : ""}
-          </span>
+          {isPdf && rightMode === "original" && (
+            <>
+              <Button
+                size="sm"
+                variant={annotateMode ? "default" : "outline"}
+                onClick={() => setAnnotateMode((v) => !v)}
+                title="开启后可直接在原 PDF 页面上拖框标注任意非 AI 检出区域（也可按住 Shift 直接拖框）"
+              >
+                <Highlighter className="w-3.5 h-3.5" /> {annotateMode ? "框选中（拖框标注）" : "框选新增修改"}
+              </Button>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const n = parseInt(pageJump, 10);
+                  if (n >= 1 && n <= book.page_count) setTargetPageTrigger({ page: n, seq: Date.now() });
+                }}
+                className="inline-flex items-center gap-1 text-xs text-muted-foreground"
+              >
+                <input
+                  value={pageJump}
+                  onChange={(e) => setPageJump(e.target.value)}
+                  placeholder="页码"
+                  className="w-12 h-7 px-1.5 text-xs border border-border rounded bg-background text-center"
+                />
+                <span>/ {book.page_count}</span>
+              </form>
+            </>
+          )}
 
           <div className="flex items-center border border-border rounded-md overflow-hidden">
-            <button onClick={() => setFontSize((s) => Math.max(12, s - 1))} className="px-1.5 py-1 hover:bg-muted text-muted-foreground" title="缩小字号">
+            <button onClick={() => setZoomPct((z) => Math.max(70, z - 10))} className="px-1.5 py-1 hover:bg-muted text-muted-foreground" title="缩小">
               <Minus className="w-3 h-3" />
             </button>
-            <span className="px-2 text-xs tabular-nums text-muted-foreground">{fontSize}px</span>
-            <button onClick={() => setFontSize((s) => Math.min(24, s + 1))} className="px-1.5 py-1 hover:bg-muted text-muted-foreground" title="放大字号">
+            <span className="px-1.5 text-xs tabular-nums text-muted-foreground">{zoomPct}%</span>
+            <button onClick={() => setZoomPct((z) => Math.min(160, z + 10))} className="px-1.5 py-1 hover:bg-muted text-muted-foreground" title="放大">
               <Plus className="w-3 h-3" />
             </button>
           </div>
+
+          <span className="text-xs text-muted-foreground">
+            AI <b className="text-foreground">{book.api_calls ?? 0}</b>次
+            {(book.est_cost_rmb ?? 0) > 0 ? ` · 约¥${(book.est_cost_rmb ?? 0).toFixed(2)}` : ""}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -327,20 +468,17 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
             {book.status === "running" ? `审校中 ${book.done_chunks}/${book.total_chunks}` : "重新 AI 审校"}
           </Button>
           {statusTab === "pending" && (
-            <Button size="sm" variant="ghost" onClick={() => api.batchAccept(book.id).then(onRefresh)} disabled={counts.pending === 0}>
-              <CheckCheck className="w-3.5 h-3.5" /> 批量采纳硬错
+            <Button size="sm" variant="ghost" onClick={() => api.batchAccept(book.id).then(() => { setOverlayVersion((v) => v + 1); onRefresh(); })} disabled={counts.pending === 0}>
+              <CheckCheck className="w-3.5 h-3.5" /> 批量采纳
             </Button>
           )}
           <a
             href={api.exportUrl(book.id, "revised")}
-            onClick={() => showNotice("正在导出留痕稿（原稿高亮标注 + 批注注释），备份位于 data\\exports")}
+            onClick={() => showNotice("正在导出留痕稿（含 AI 已通过项 + 全部人工新增修改，原稿高亮+批注）")}
           >
             <Button size="sm"><Download className="w-3.5 h-3.5" /> 导出留痕稿</Button>
           </a>
-          <a
-            href={api.exportUrl(book.id, "revised_clean")}
-            onClick={() => showNotice("正在导出改后净稿（已应用全部已通过修改）")}
-          >
+          <a href={api.exportUrl(book.id, "revised_clean")}>
             <Button size="sm" variant="outline">导出净稿</Button>
           </a>
           <a href={api.exportUrl(book.id, "proofread_log")}>
@@ -349,7 +487,7 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
           <a href={api.exportUrl(book.id, "provenance")}>
             <Button size="sm" variant="outline">溯源表</Button>
           </a>
-          {cleanReadMode && (
+          {rightMode === "clean" && (
             <Button size="sm" variant="ghost" onClick={handleCopyFullClean} title="复制全文净稿">
               <Copy className="w-3.5 h-3.5" />
             </Button>
@@ -371,11 +509,10 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
         </div>
       )}
 
-      {/* 主体：左侧（上三态列表 + 下独立注释操作区，绝不遮挡正文） | 右侧（整本书稿连贯滚动阅读区） */}
+      {/* 主体：左侧（上三态列表 + 下独立注释与人工新增区） | 右侧（原版 PDF 格式视图 / 原文标注视图） */}
       <div ref={splitContainerRef} className="flex flex-1 min-h-0 border border-border rounded-lg overflow-hidden bg-card">
-        {/* 左侧批注与列表工作栏 */}
         <div ref={leftColRef} style={{ width: `${leftWidthPct}%` }} className="flex flex-col min-h-0 shrink-0 bg-muted/10">
-          {/* 上半：待审 / 已通过 / 已拒绝 列表 */}
+          {/* 上半：待审 / 已通过 / 已拒绝 */}
           <div style={{ height: `${listHeightPct}%` }} className="flex flex-col min-h-0">
             <div className="grid grid-cols-3 border-b border-border bg-muted/25 text-xs shrink-0">
               {([
@@ -403,7 +540,7 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
             <div className="flex-1 overflow-y-auto divide-y divide-border/60">
               {filteredIssues.length === 0 ? (
                 <p className="text-xs text-muted-foreground p-6 text-center">
-                  {statusTab === "pending" ? "待审列表已全部处理完" : "该分组暂无条目"}
+                  {statusTab === "pending" ? "待审列表已清空" : "该分组暂无条目"}
                 </p>
               ) : (
                 filteredIssues.map((iss) => {
@@ -422,13 +559,14 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
                       key={iss.id}
                       onClick={() => selectIssue(iss, true)}
                       className={`w-full text-left px-3 py-2 transition-colors ${
-                        activeIssue?.id === iss.id ? "bg-muted" : "hover:bg-muted/40"
+                        activeIssue?.id === iss.id && !newDraft ? "bg-muted" : "hover:bg-muted/40"
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground mb-0.5">
                         <span className="flex items-center gap-1.5 truncate">
                           <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />
                           {iss.category}
+                          {iss.stage === "人工" && <span className="text-[10px] text-emerald-700 font-medium">人工</span>}
                         </span>
                         <span className="shrink-0 tabular-nums">P{iss.page}·{iss.line_label}</span>
                       </div>
@@ -449,27 +587,67 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
             </div>
           </div>
 
-          {/* 左侧内部横向拖拽手柄 */}
           <div
             onMouseDown={startVerticalDrag}
-            onDoubleClick={() => setListHeightPct(52)}
+            onDoubleClick={() => setListHeightPct(50)}
             title="上下拖拽调整列表与注释区高度"
             className="h-1.5 bg-border/70 hover:bg-primary/40 cursor-row-resize shrink-0 transition-colors"
           />
 
-          {/* 下半：独立注释详情与操作区（点击右侧正文高亮也显示在这里，绝不遮挡正文） */}
+          {/* 下半：独立批注详情 / 新增人工修改区（永不遮挡右侧正文） */}
           <div className="flex-1 overflow-y-auto p-3.5 bg-background space-y-2.5">
-            {activeIssue ? (
+            {newDraft ? (
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-emerald-700">
+                    + 新增人工修改（第 {newDraft.page} 页 · 第 {newDraft.line_label} 行）
+                  </span>
+                  <button onClick={() => setNewDraft(null)} className="text-muted-foreground hover:text-foreground">
+                    取消
+                  </button>
+                </div>
+                <label className="block space-y-1 text-xs">
+                  <span className="text-muted-foreground">原文（自动抓取，图片内错字可手填）</span>
+                  <Input
+                    className="h-8 text-xs"
+                    value={newDraft.wrong_text}
+                    onChange={(e) => setNewDraft({ ...newDraft, wrong_text: e.target.value })}
+                  />
+                </label>
+                <label className="block space-y-1 text-xs">
+                  <span className="text-muted-foreground">修改为（留空表示删除）</span>
+                  <Input
+                    className="h-8 text-xs"
+                    value={newDraft.suggest_text}
+                    onChange={(e) => setNewDraft({ ...newDraft, suggest_text: e.target.value })}
+                  />
+                </label>
+                <label className="block space-y-1 text-xs">
+                  <span className="text-muted-foreground">批注说明</span>
+                  <Input
+                    className="h-8 text-xs"
+                    value={newDraft.reason}
+                    onChange={(e) => setNewDraft({ ...newDraft, reason: e.target.value })}
+                  />
+                </label>
+                <div className="flex items-center gap-2 pt-1">
+                  <Button size="sm" onClick={handleSaveManualDraft}>
+                    <Check className="w-3.5 h-3.5" /> 保存并加入留痕
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => setNewDraft(null)}>取消</Button>
+                </div>
+              </div>
+            ) : activeIssue ? (
               <>
                 <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span className="font-medium text-foreground">
                     【{activeIssue.category}】第 {activeIssue.page} 页 · 第 {activeIssue.line_label} 行
                   </span>
                   <button
-                    onClick={() => scrollToParagraph(activeIssue.para_idx)}
+                    onClick={() => jumpToIssueLocation(activeIssue)}
                     className="text-blue-600 hover:underline shrink-0"
                   >
-                    定位正文
+                    定位页面
                   </button>
                 </div>
 
@@ -542,9 +720,11 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
                     </>
                   ) : (
                     <>
-                      <Button size="sm" variant="outline" onClick={() => handleAction("pending")}>
-                        <RotateCcw className="w-3.5 h-3.5" /> 移回待审
-                      </Button>
+                      {activeIssue.stage !== "人工" && (
+                        <Button size="sm" variant="outline" onClick={() => handleAction("pending")}>
+                          <RotateCcw className="w-3.5 h-3.5" /> 移回待审
+                        </Button>
+                      )}
                       <Button
                         size="sm"
                         variant="outline"
@@ -555,6 +735,11 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
                       >
                         <Pencil className="w-3.5 h-3.5" /> 重改
                       </Button>
+                      {activeIssue.stage === "人工" && (
+                        <Button size="sm" variant="ghost" onClick={() => handleDeleteManualIssue(activeIssue.id)}>
+                          <Trash2 className="w-3.5 h-3.5 text-red-600" /> 删除
+                        </Button>
+                      )}
                     </>
                   )}
                 </div>
@@ -571,14 +756,16 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
                 )}
               </>
             ) : (
-              <div className="h-full flex items-center justify-center text-xs text-muted-foreground text-center">
-                点击右侧正文中任意高亮处，或从上方列表选择条目，在此查看批注并确认修改
+              <div className="h-full flex items-center justify-center text-xs text-muted-foreground text-center leading-relaxed">
+                {isPdf
+                  ? "点击右侧原版 PDF 的高亮框查看注释；或点顶部“框选新增修改”（也可按住 Shift 拖框）标注任意位置"
+                  : "点击右侧正文高亮查看注释；或直接鼠标划选任意文字即可新增人工修改"}
               </div>
             )}
           </div>
         </div>
 
-        {/* 左右拉宽手柄 */}
+        {/* 左右拖拽拉宽手柄 */}
         <div
           onMouseDown={startHorizontalDrag}
           onDoubleClick={() => setLeftWidthPct(32)}
@@ -586,34 +773,49 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
           className="w-1.5 bg-border/60 hover:bg-primary/40 cursor-col-resize shrink-0 transition-colors"
         />
 
-        {/* 右侧主区：整本书稿连贯滚动阅读与原地高亮标注 */}
-        <div className="flex-1 overflow-y-auto px-8 py-6 bg-background min-w-0">
-          <div className="max-w-3xl mx-auto space-y-4">
-            {paragraphs.map((p, i) => {
-              const showPageHeader = i === 0 || paragraphs[i - 1].page !== p.page;
-              const isActivePara = activeIssue?.para_idx === p.idx;
-              return (
-                <React.Fragment key={p.idx}>
-                  {showPageHeader && (
-                    <div className="flex items-center gap-3 pt-4 first:pt-0 text-[11px] text-muted-foreground select-none">
-                      <span className="shrink-0">第 {p.page} 页</span>
-                      <div className="h-px bg-border/70 flex-1" />
-                    </div>
-                  )}
-                  <p
-                    ref={(el) => { paraRefs.current[p.idx] = el; }}
-                    style={{ fontSize: `${fontSize}px`, lineHeight: 1.9 }}
-                    className={`text-foreground transition-colors rounded px-1.5 -mx-1.5 ${
-                      isActivePara ? "bg-muted/45" : ""
-                    }`}
-                  >
-                    {renderParagraphInline(p)}
-                  </p>
-                </React.Fragment>
-              );
-            })}
+        {/* 右侧主区：PDF 默认展示原版格式页面 + 高亮框；Word / 净稿展示连贯正文（支持划词新增人工修改） */}
+        {isPdf && rightMode === "original" ? (
+          <PdfOriginalViewer
+            bookId={book.id}
+            pageCount={book.page_count}
+            zoomPct={zoomPct}
+            annotateMode={annotateMode}
+            activeIssue={activeIssue}
+            overlayVersion={overlayVersion}
+            targetPageTrigger={targetPageTrigger}
+            onSelectIssueId={selectIssueById}
+            onBoxDrawn={handlePdfBoxDrawn}
+          />
+        ) : (
+          <div className="flex-1 overflow-y-auto px-8 py-6 bg-background min-w-0">
+            <div className="max-w-3xl mx-auto space-y-4">
+              {paragraphs.map((p, i) => {
+                const showPageHeader = i === 0 || paragraphs[i - 1].page !== p.page;
+                const isActivePara = activeIssue?.para_idx === p.idx;
+                return (
+                  <React.Fragment key={p.idx}>
+                    {showPageHeader && (
+                      <div className="flex items-center gap-3 pt-4 first:pt-0 text-[11px] text-muted-foreground select-none">
+                        <span className="shrink-0">第 {p.page} 页</span>
+                        <div className="h-px bg-border/70 flex-1" />
+                      </div>
+                    )}
+                    <p
+                      ref={(el) => { paraRefs.current[p.idx] = el; }}
+                      onMouseUp={() => rightMode !== "clean" && handleTextSelectionInPara(p)}
+                      style={{ fontSize: `${fontSize}px`, lineHeight: 1.9 }}
+                      className={`text-foreground transition-colors rounded px-1.5 -mx-1.5 ${
+                        isActivePara ? "bg-muted/45" : ""
+                      }`}
+                    >
+                      {renderParagraphInline(p)}
+                    </p>
+                  </React.Fragment>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

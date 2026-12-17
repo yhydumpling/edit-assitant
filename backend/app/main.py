@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -36,7 +36,9 @@ from app.forms.universal_filler import (
 )
 from app.llm.deepseek import test_api_connection
 from app.parsers.document import parse_document
+from app.parsers.pdf_view import extract_text_in_rect, get_pdf_page_overlay, render_pdf_page_png
 from app.pipeline.runner import run_book_pipeline
+from app.verify.authority import build_char_diff_html
 
 init_db()
 
@@ -58,6 +60,22 @@ class IssueActionBody(BaseModel):
 class BatchAcceptBody(BaseModel):
     categories: list[str] = []
     severity: str = "high"
+
+
+class ExtractRectBody(BaseModel):
+    page: int
+    rect: list[float]
+
+
+class ManualIssueBody(BaseModel):
+    page: int = 1
+    line_label: str = "1"
+    para_idx: int = 0
+    wrong_text: str
+    suggest_text: str
+    reason: str = "人工编校修改"
+    category: str = "人工修改"
+    bbox: list[float] | None = None
 
 
 class SettingsBody(BaseModel):
@@ -286,6 +304,86 @@ def batch_accept(book_id: int, body: BatchAcceptBody) -> dict[str, Any]:
                 (book_id, body.severity),
             )
         return {"updated": cur.rowcount}
+
+
+@app.post("/api/books/{book_id}/issues/manual")
+def create_manual_issue(book_id: int, body: ManualIssueBody) -> dict[str, Any]:
+    """人工新增非 AI 检出的修改标注（自动归入已通过，并完整包含在留痕稿与校对记录表中）。"""
+    with get_conn() as conn:
+        book = conn.execute("SELECT id FROM books WHERE id = ?", (book_id,)).fetchone()
+        if not book:
+            raise HTTPException(404, "书目不存在")
+
+        para_idx = body.para_idx
+        if para_idx == 0 and body.wrong_text:
+            # 尽量自动匹配所属段落索引（便于 Word 净稿与全文视图定位）
+            row_p = conn.execute(
+                "SELECT idx FROM paragraphs WHERE book_id = ? AND page = ? AND instr(text, ?) > 0 LIMIT 1",
+                (book_id, body.page, body.wrong_text[:20]),
+            ).fetchone()
+            if row_p:
+                para_idx = row_p["idx"]
+
+        cur = conn.execute(
+            """
+            INSERT INTO issues (
+                book_id, para_idx, page, line_label, category, severity,
+                wrong_text, suggest_text, reason, stage,
+                source_url, source_title, source_excerpt, diff_html,
+                status, manual_text, context_fp, bbox_json
+            ) VALUES (?, ?, ?, ?, ?, 'high', ?, ?, ?, '人工', '', '', '', ?, 'manual', ?, '', ?)
+            """,
+            (
+                book_id, para_idx, body.page, body.line_label, body.category,
+                body.wrong_text, body.suggest_text, body.reason or "人工编校修改",
+                build_char_diff_html(body.wrong_text, body.suggest_text),
+                body.suggest_text, json.dumps(body.bbox),
+            ),
+        )
+        created = dict(conn.execute("SELECT * FROM issues WHERE id = ?", (cur.lastrowid,)).fetchone())
+    return created
+
+
+@app.delete("/api/issues/{issue_id}")
+def delete_issue(issue_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM issues WHERE id = ?", (issue_id,))
+    return {"ok": True}
+
+
+@app.get("/api/books/{book_id}/pdf/page/{page_num}")
+def get_pdf_page_image(book_id: int, page_num: int, scale: float = 1.6):
+    with get_conn() as conn:
+        book = conn.execute("SELECT file_type, file_path FROM books WHERE id = ?", (book_id,)).fetchone()
+    if not book or book["file_type"] != "pdf":
+        raise HTTPException(404, "仅 PDF 书稿支持原版页面视图")
+    png = render_pdf_page_png(book["file_path"], page_num, scale=max(1.0, min(2.5, scale)))
+    return Response(content=png, media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@app.get("/api/books/{book_id}/pdf/page/{page_num}/overlay")
+def get_pdf_overlay(book_id: int, page_num: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        book = conn.execute("SELECT file_type, file_path FROM books WHERE id = ?", (book_id,)).fetchone()
+        if not book or book["file_type"] != "pdf":
+            raise HTTPException(404, "仅 PDF 书稿支持原版叠层")
+        page_issues = [
+            dict(r)
+            for r in conn.execute(
+                "SELECT * FROM issues WHERE book_id = ? AND page = ? ORDER BY id",
+                (book_id, page_num),
+            )
+        ]
+    return get_pdf_page_overlay(book["file_path"], page_num, page_issues)
+
+
+@app.post("/api/books/{book_id}/pdf/extract-rect")
+def api_extract_pdf_rect(book_id: int, body: ExtractRectBody) -> dict[str, Any]:
+    with get_conn() as conn:
+        book = conn.execute("SELECT file_type, file_path FROM books WHERE id = ?", (book_id,)).fetchone()
+    if not book or book["file_type"] != "pdf":
+        raise HTTPException(404, "仅 PDF 书稿支持框选抓取")
+    return extract_text_in_rect(book["file_path"], body.page, body.rect)
 
 
 @app.put("/api/books/{book_id}/profile")
