@@ -35,7 +35,15 @@ editorial-ai/
 └── frontend/           # Vite + React + TypeScript + Tailwind CSS + shadcn/ui
 ```
 
-## 快速启动（Windows 本机）
+## 直接使用（推荐：下载 Release 绿色免安装版）
+无需安装 Python、Node.js 或任何依赖：
+1. 打开右侧 **Releases**，下载最新的 `Editorial-AI-vX.X.X-win64.zip` 并解压；
+2. 双击 **`Editorial-AI.exe`**，系统会自动在浏览器打开工作台；
+3. 在左侧 **“白名单与配置”** 中填入你的 DeepSeek API Key（保存后自动持久生效），即可上传 PDF / Word 开始改稿、权威核验与任意模板填表。
+
+> 开发者如需在本机手动打包 Release，运行 `.\scripts\build_release.ps1`；推送 `v*` 标签（如 `git tag v0.2.0 && git push origin v0.2.0`）会自动触发 GitHub Actions 构建并发布 Release。
+
+## 开发者源码启动（Windows 本机）
 1. 复制 `.env.example` 为 `.env`，填入 `DEEPSEEK_API_KEY`（未填也可直接以演示模式体验完整界面与 L1 规则引擎）。
 2. 初始化后端虚拟环境（需 Python 3.11+）：
    ```powershell

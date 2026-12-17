@@ -1,15 +1,26 @@
 from __future__ import annotations
 
 import os
+import sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
+if getattr(sys, "frozen", False):
+    # PyInstaller 打包后的绿色发行版：exe 所在目录即根目录，方便编辑直接修改 knowledge/ 与 templates/
+    ROOT_DIR = Path(sys.executable).resolve().parent
+    FRONTEND_DIST_DIR = Path(getattr(sys, "_MEIPASS", ROOT_DIR)) / "frontend_dist"
+    if not FRONTEND_DIST_DIR.exists():
+        FRONTEND_DIST_DIR = ROOT_DIR / "frontend_dist"
+else:
+    ROOT_DIR = Path(__file__).resolve().parents[2]
+    FRONTEND_DIST_DIR = ROOT_DIR / "frontend" / "dist"
+
 KNOWLEDGE_DIR = ROOT_DIR / "knowledge"
 TEMPLATES_DIR = ROOT_DIR / "templates"
-DATA_DIR = ROOT_DIR / "backend" / "data"
+DATA_DIR = ROOT_DIR / "data" if getattr(sys, "frozen", False) else ROOT_DIR / "backend" / "data"
 UPLOADS_DIR = DATA_DIR / "uploads"
 EXPORTS_DIR = DATA_DIR / "exports"
+CUSTOM_TEMPLATES_DIR = DATA_DIR / "custom_templates"
 DB_PATH = DATA_DIR / "editorial.db"
 
 
@@ -37,13 +48,37 @@ class Settings:
         self.prefer_offpeak: bool = os.getenv("PREFER_OFFPEAK", "false").lower() == "true"
         self.search_provider: str = os.getenv("SEARCH_API_PROVIDER", "none")
         self.search_api_key: str = os.getenv("SEARCH_API_KEY", "")
+        self._load_saved()
+
+    def _load_saved(self) -> None:
+        cfg_file = DATA_DIR / "settings.json"
+        if not cfg_file.exists():
+            return
+        import json
+        saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+        for k, v in saved.items():
+            if hasattr(self, k) and v is not None:
+                setattr(self, k, v)
+
+    def save(self) -> None:
+        import json
+        ensure_dirs()
+        data = {
+            "deepseek_api_key": self.deepseek_api_key,
+            "deepseek_model": self.deepseek_model,
+            "deepseek_pro_model": self.deepseek_pro_model,
+            "prefer_offpeak": self.prefer_offpeak,
+            "search_provider": self.search_provider,
+            "search_api_key": self.search_api_key,
+        }
+        (DATA_DIR / "settings.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
 settings = Settings()
 
 
 def ensure_dirs() -> None:
-    for d in (DATA_DIR, UPLOADS_DIR, EXPORTS_DIR):
+    for d in (DATA_DIR, UPLOADS_DIR, EXPORTS_DIR, CUSTOM_TEMPLATES_DIR):
         d.mkdir(parents=True, exist_ok=True)
 
 

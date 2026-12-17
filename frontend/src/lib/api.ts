@@ -91,4 +91,33 @@ export const api = {
       body: JSON.stringify(body),
     }),
   exportUrl: (bookId: number, kind: string) => `/api/books/${bookId}/export/${kind}`,
+  listTemplates: () => request<any[]>("/api/templates"),
+  uploadTemplate: (template: File, example?: File | null, name = "") => {
+    const fd = new FormData();
+    fd.append("template", template);
+    if (example) fd.append("example", example);
+    if (name) fd.append("name", name);
+    return request<any>("/api/templates/upload", { method: "POST", body: fd });
+  },
+  deleteTemplate: (id: number) => request(`/api/templates/${id}`, { method: "DELETE" }),
+  fillTemplate: (bookId: number, templateId: number) =>
+    request<{ template_id: number; template_name: string; file_type: string; slots: any[]; values: Record<string, string> }>(
+      `/api/books/${bookId}/fill-template/${templateId}`,
+      { method: "POST" }
+    ),
+  exportFilledTemplate: async (bookId: number, templateId: number, values: Record<string, string>, filename: string) => {
+    const res = await fetch(`/api/books/${bookId}/export-filled/${templateId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ values }),
+    });
+    if (!res.ok) throw new Error(await res.text());
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
 };

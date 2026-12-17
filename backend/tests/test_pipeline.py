@@ -146,6 +146,46 @@ class TestEditorialCore(unittest.TestCase):
             self.assertTrue(log_docx.exists() and log_docx.stat().st_size > 0)
             self.assertTrue(prov_xlsx.exists() and prov_xlsx.stat().st_size > 0)
 
+    def test_universal_template_scan_and_fill(self) -> None:
+        import asyncio
+        from docx import Document
+        from openpyxl import Workbook, load_workbook
+        from app.forms.universal_filler import propose_template_values, render_filled_template, scan_template_slots
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) 任意 Word 空白表格
+            docx_tpl = Path(tmp) / "custom_form.docx"
+            doc = Document()
+            tbl = doc.add_table(rows=2, cols=2)
+            tbl.cell(0, 0).text = "书名"
+            tbl.cell(0, 1).text = ""
+            tbl.cell(1, 0).text = "重点难点处理说明："
+            tbl.cell(1, 1).text = ""
+            doc.save(docx_tpl)
+
+            slots = scan_template_slots(docx_tpl)
+            self.assertGreaterEqual(len(slots), 2)
+            book = {"title": "量子光学", "page_count": 180, "char_count": 150000, "profile": {"title": "量子光学"}}
+            vals = asyncio.run(propose_template_values(slots, book, [], []))
+            out_docx = render_filled_template(docx_tpl, slots, vals, Path(tmp) / "filled.docx")
+            self.assertEqual(Document(out_docx).tables[0].cell(0, 1).text, "量子光学")
+
+            # 2) 任意 Excel 空白表格
+            xlsx_tpl = Path(tmp) / "custom_sheet.xlsx"
+            wb = Workbook()
+            ws = wb.active
+            ws["A1"] = "书名"
+            ws["B1"] = None
+            ws["A2"] = "印张"
+            ws["B2"] = None
+            wb.save(xlsx_tpl)
+
+            x_slots = scan_template_slots(xlsx_tpl)
+            x_vals = asyncio.run(propose_template_values(x_slots, book, [], []))
+            out_xlsx = render_filled_template(xlsx_tpl, x_slots, x_vals, Path(tmp) / "filled.xlsx")
+            wb2 = load_workbook(out_xlsx)
+            self.assertEqual(wb2.active["B1"].value, "量子光学")
+
 
 if __name__ == "__main__":
     unittest.main()

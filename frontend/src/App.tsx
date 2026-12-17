@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BookOpen, FileSpreadsheet, Settings, Upload } from "lucide-react";
+import { BookOpen, FileSpreadsheet, PanelLeftClose, PanelLeftOpen, Settings, Upload } from "lucide-react";
 import { api, Book, IssueRow, ParagraphRow } from "@/lib/api";
 import { BookProfileForm } from "@/components/BookProfileForm";
 import { ProofreadPane } from "@/components/ProofreadPane";
 import { WhitelistSettings } from "@/components/WhitelistSettings";
-import { Badge, Button } from "@/components/ui/primitives";
+import { Button } from "@/components/ui/primitives";
 
 export default function App() {
   const [books, setBooks] = useState<Book[]>([]);
@@ -12,6 +12,8 @@ export default function App() {
   const [detail, setDetail] = useState<{ book: Book; paragraphs: ParagraphRow[]; issues: IssueRow[] } | null>(null);
   const [tab, setTab] = useState<"proofread" | "forms" | "settings">("proofread");
   const [uploading, setUploading] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarWidth, setSidebarWidth] = useState(236);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const loadBooks = async () => {
@@ -28,7 +30,6 @@ export default function App() {
   useEffect(() => { loadBooks(); }, []);
   useEffect(() => { if (activeBookId) loadDetail(activeBookId); }, [activeBookId]);
 
-  // 边跑边审：运行中每 2.5 秒增量刷新结果
   useEffect(() => {
     if (!detail || detail.book.status !== "running") return;
     const timer = setInterval(() => loadDetail(detail.book.id), 2500);
@@ -50,67 +51,109 @@ export default function App() {
     }
   };
 
+  const startSidebarResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = sidebarWidth;
+    const onMove = (ev: MouseEvent) => {
+      setSidebarWidth(Math.max(180, Math.min(360, startW + (ev.clientX - startX))));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   return (
-    <div className="min-h-screen flex bg-background text-foreground">
-      {/* 左侧书目与导航边栏 */}
-      <aside className="w-64 border-r border-border p-4 flex flex-col gap-4 shrink-0 bg-muted/20">
-        <div>
-          <h1 className="text-base font-bold tracking-tight">Editorial AI</h1>
-          <p className="text-xs text-muted-foreground">出版编校 · 权威核验 · 自动填表</p>
+    <div className="h-screen flex bg-background text-foreground overflow-hidden">
+      <input ref={fileRef} type="file" accept=".pdf,.docx,.txt" className="hidden" onChange={handleUpload} />
+
+      {sidebarOpen ? (
+        <>
+          <aside style={{ width: `${sidebarWidth}px` }} className="p-3.5 flex flex-col gap-3 shrink-0 bg-muted/20">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold tracking-tight">Editorial AI</span>
+              <button
+                onClick={() => setSidebarOpen(false)}
+                className="p-1 rounded hover:bg-muted text-muted-foreground"
+                title="收起侧栏以扩大视野"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
+            </div>
+
+            <Button size="sm" onClick={() => fileRef.current?.click()} disabled={uploading} className="w-full">
+              <Upload className="w-3.5 h-3.5" /> {uploading ? "解析中..." : "上传书稿 (PDF/Word)"}
+            </Button>
+
+            <nav className="space-y-0.5">
+              {[
+                ["proofread", "在线改稿", BookOpen],
+                ["forms", "模板填表", FileSpreadsheet],
+                ["settings", "白名单与配置", Settings],
+              ].map(([key, label, Icon]: any) => (
+                <button
+                  key={key}
+                  onClick={() => setTab(key)}
+                  className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                    tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" /> {label}
+                </button>
+              ))}
+            </nav>
+
+            <div className="border-t border-border pt-2.5 flex-1 overflow-y-auto space-y-1">
+              <div className="text-xs text-muted-foreground px-1">书稿</div>
+              {books.map((b) => (
+                <button
+                  key={b.id}
+                  onClick={() => setActiveBookId(b.id)}
+                  className={`w-full text-left px-2.5 py-2 rounded-md text-xs transition-colors ${
+                    activeBookId === b.id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/50"
+                  }`}
+                >
+                  <div className="truncate text-foreground">{b.title}</div>
+                  <div className="flex justify-between mt-0.5 text-[11px]">
+                    <span>{b.file_type.toUpperCase()} · {b.page_count}页</span>
+                    <span>{b.status === "running" ? `${b.done_chunks}/${b.total_chunks}` : b.status === "completed" ? "完成" : "就绪"}</span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          </aside>
+          <div
+            onMouseDown={startSidebarResize}
+            title="拖拽调整侧栏宽度"
+            className="w-1 bg-border/60 hover:bg-primary/40 cursor-col-resize shrink-0 transition-colors"
+          />
+        </>
+      ) : (
+        <div className="w-10 border-r border-border flex flex-col items-center py-3 gap-3 bg-muted/20 shrink-0">
+          <button onClick={() => setSidebarOpen(true)} className="p-1.5 rounded hover:bg-muted" title="展开侧栏">
+            <PanelLeftOpen className="w-4 h-4" />
+          </button>
+          <button onClick={() => setTab("proofread")} className={`p-1.5 rounded ${tab === "proofread" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} title="在线改稿">
+            <BookOpen className="w-4 h-4" />
+          </button>
+          <button onClick={() => setTab("forms")} className={`p-1.5 rounded ${tab === "forms" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} title="模板填表">
+            <FileSpreadsheet className="w-4 h-4" />
+          </button>
+          <button onClick={() => setTab("settings")} className={`p-1.5 rounded ${tab === "settings" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} title="配置">
+            <Settings className="w-4 h-4" />
+          </button>
         </div>
+      )}
 
-        <input ref={fileRef} type="file" accept=".pdf,.docx,.txt" className="hidden" onChange={handleUpload} />
-        <Button onClick={() => fileRef.current?.click()} disabled={uploading} className="w-full">
-          <Upload className="w-4 h-4" /> {uploading ? "解析中..." : "上传书稿 (PDF/Word)"}
-        </Button>
-
-        <nav className="space-y-1">
-          {[
-            ["proofread", "在线改稿与核验", BookOpen],
-            ["forms", "一书一档与填表", FileSpreadsheet],
-            ["settings", "白名单与系统配置", Settings],
-          ].map(([key, label, Icon]: any) => (
-            <button
-              key={key}
-              onClick={() => setTab(key)}
-              className={`w-full flex items-center gap-2 px-3 py-2 rounded-md text-sm font-medium transition-colors ${
-                tab === key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground"
-              }`}
-            >
-              <Icon className="w-4 h-4" /> {label}
-            </button>
-          ))}
-        </nav>
-
-        <div className="border-t border-border pt-3 flex-1 overflow-y-auto space-y-1.5">
-          <div className="text-xs font-medium text-muted-foreground px-1">书稿列表</div>
-          {books.map((b) => (
-            <button
-              key={b.id}
-              onClick={() => setActiveBookId(b.id)}
-              className={`w-full text-left p-2 rounded-md border text-xs transition-colors ${
-                activeBookId === b.id ? "border-primary bg-background" : "border-transparent hover:bg-muted"
-              }`}
-            >
-              <div className="font-medium truncate">{b.title}</div>
-              <div className="flex items-center justify-between mt-1 text-muted-foreground">
-                <span>{b.file_type.toUpperCase()} · {b.page_count}页</span>
-                <Badge variant={b.status === "completed" ? "success" : "warning"}>
-                  {b.status === "running" ? `${b.done_chunks}/${b.total_chunks}` : b.status === "completed" ? "完成" : "就绪"}
-                </Badge>
-              </div>
-            </button>
-          ))}
-        </div>
-      </aside>
-
-      {/* 主工作区 */}
-      <main className="flex-1 p-5 overflow-y-auto">
+      <main className="flex-1 p-5 overflow-y-auto min-w-0">
         {tab === "settings" ? (
           <WhitelistSettings />
         ) : !detail ? (
-          <div className="h-full flex flex-col items-center justify-center text-center space-y-3 py-24">
-            <p className="text-sm text-muted-foreground">请点击左侧“上传书稿 (PDF/Word)”开始智能审校与权威核验</p>
+          <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
+            点击左侧“上传书稿 (PDF/Word)”开始审校
           </div>
         ) : tab === "proofread" ? (
           <ProofreadPane

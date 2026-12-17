@@ -90,6 +90,16 @@ CREATE TABLE IF NOT EXISTS provenance_logs (
     verdict TEXT NOT NULL,
     verified_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS custom_templates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    file_type TEXT NOT NULL,
+    template_path TEXT NOT NULL,
+    example_path TEXT NOT NULL DEFAULT '',
+    slots_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
 """
 
 

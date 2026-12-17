@@ -9,13 +9,16 @@ venv/
 frontend/node_modules/
 frontend/dist/
 
-# Runtime data & secrets
+# Runtime data, builds & secrets
 .env
 *.db
 *.db-journal
 backend/data/
 uploads/
 exports/
+dist-release/
+build-pyi/
+*.spec
 
 # OS & Editor
 .DS_Store

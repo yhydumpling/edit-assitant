@@ -6,17 +6,32 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app.config import EXPORTS_DIR, KNOWLEDGE_DIR, UPLOADS_DIR, is_offpeak_beijing, settings
+from app.config import (
+    CUSTOM_TEMPLATES_DIR,
+    EXPORTS_DIR,
+    FRONTEND_DIST_DIR,
+    KNOWLEDGE_DIR,
+    UPLOADS_DIR,
+    is_offpeak_beijing,
+    settings,
+)
 from app.db import get_conn, init_db, now_iso, row_to_dict
 from app.exporters.ledger_export import export_proofread_log_docx, export_provenance_xlsx
 from app.exporters.pdf_export import export_pdf_revised
 from app.exporters.word_export import export_word_revised
 from app.forms.book_forms import compute_book_metrics, generate_form
+from app.forms.universal_filler import (
+    extract_example_text,
+    propose_template_values,
+    render_filled_template,
+    scan_template_slots,
+)
 from app.parsers.document import parse_document
 from app.pipeline.runner import run_book_pipeline
 
@@ -93,6 +108,7 @@ def update_settings(body: SettingsBody) -> dict[str, Any]:
         settings.search_provider = body.search_provider.strip()
     if body.search_api_key is not None:
         settings.search_api_key = body.search_api_key.strip()
+    settings.save()
     return get_settings()
 
 
@@ -296,6 +312,117 @@ def delete_whitelist(item_id: int) -> dict[str, Any]:
     return {"ok": True}
 
 
+# --- 通用任意 Word / Excel 模板上传与智能填表 ---
+
+class RenderTemplateBody(BaseModel):
+    values: dict[str, str]
+
+
+@app.get("/api/templates")
+def list_templates() -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM custom_templates ORDER BY id DESC").fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["slots"] = json.loads(d.pop("slots_json") or "[]")
+            out.append(d)
+        return out
+
+
+@app.post("/api/templates/upload")
+async def upload_custom_template(
+    template: UploadFile = File(...),
+    example: UploadFile | None = File(None),
+    name: str = Form(""),
+) -> dict[str, Any]:
+    tpl_name = Path(template.filename or "template.docx").name
+    ext = Path(tpl_name).suffix.lower()
+    if ext not in (".docx", ".xlsx"):
+        raise HTTPException(400, "模板文件仅支持 .docx 或 .xlsx")
+
+    stamp = datetime_stamp()
+    tpl_path = CUSTOM_TEMPLATES_DIR / f"{stamp}_{tpl_name}"
+    with tpl_path.open("wb") as f:
+        shutil.copyfileobj(template.file, f)
+
+    ex_path_str = ""
+    if example and example.filename:
+        ex_name = Path(example.filename).name
+        ex_path = CUSTOM_TEMPLATES_DIR / f"{stamp}_example_{ex_name}"
+        with ex_path.open("wb") as f:
+            shutil.copyfileobj(example.file, f)
+        ex_path_str = str(ex_path)
+
+    slots = scan_template_slots(tpl_path)
+    display_name = name.strip() or Path(tpl_name).stem
+
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO custom_templates (name, file_type, template_path, example_path, slots_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (display_name, ext.lstrip("."), str(tpl_path), ex_path_str, json.dumps(slots, ensure_ascii=False), now_iso()),
+        )
+        tid = cur.lastrowid
+    return {"id": tid, "name": display_name, "file_type": ext.lstrip("."), "slots": slots, "has_example": bool(ex_path_str)}
+
+
+@app.delete("/api/templates/{template_id}")
+def delete_custom_template(template_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM custom_templates WHERE id = ?", (template_id,))
+    return {"ok": True}
+
+
+@app.post("/api/books/{book_id}/fill-template/{template_id}")
+async def fill_custom_template(book_id: int, template_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        book = row_to_dict(conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone())
+        tpl = conn.execute("SELECT * FROM custom_templates WHERE id = ?", (template_id,)).fetchone()
+        if not book or not tpl:
+            raise HTTPException(404, "书目或模板不存在")
+        paras = [dict(r) for r in conn.execute("SELECT * FROM paragraphs WHERE book_id = ? ORDER BY idx", (book_id,))]
+        issues = [dict(r) for r in conn.execute("SELECT * FROM issues WHERE book_id = ? ORDER BY para_idx, id", (book_id,))]
+
+    slots = json.loads(tpl["slots_json"] or "[]")
+    ex_text = extract_example_text(tpl["example_path"])
+    values = await propose_template_values(slots, book, paras, issues, ex_text)
+    return {"template_id": template_id, "template_name": tpl["name"], "file_type": tpl["file_type"], "slots": slots, "values": values}
+
+
+@app.post("/api/books/{book_id}/export-filled/{template_id}")
+def export_filled_template(book_id: int, template_id: int, body: RenderTemplateBody):
+    with get_conn() as conn:
+        book = row_to_dict(conn.execute("SELECT * FROM books WHERE id = ?", (book_id,)).fetchone())
+        tpl = conn.execute("SELECT * FROM custom_templates WHERE id = ?", (template_id,)).fetchone()
+        if not book or not tpl:
+            raise HTTPException(404, "书目或模板不存在")
+
+    slots = json.loads(tpl["slots_json"] or "[]")
+    ext = tpl["file_type"]
+    out = EXPORTS_DIR / f"{book_id}_{book['title']}_{tpl['name']}_已填.{ext}"
+    render_filled_template(tpl["template_path"], slots, body.values, out)
+    return FileResponse(out, filename=out.name)
+
+
 def datetime_stamp() -> str:
     from datetime import datetime
     return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+# Release 模式：FastAPI 直接托管编译好的前端静态包（单进程单端口，无需 Node.js）
+if FRONTEND_DIST_DIR.exists():
+    assets_dir = FRONTEND_DIST_DIR / "assets"
+    if assets_dir.exists():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+
+    @app.get("/{full_path:path}")
+    def serve_spa(full_path: str):
+        if full_path.startswith("api/"):
+            raise HTTPException(404)
+        candidate = FRONTEND_DIST_DIR / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(FRONTEND_DIST_DIR / "index.html")
