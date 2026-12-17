@@ -105,7 +105,7 @@ async def _audit_single_chunk(
     local_clues: list[IssueDraft],
     ignored_fps: set[str],
     whitelist_terms: set[str],
-) -> tuple[list[IssueDraft], list[ExtractedClaim], int, int]:
+) -> tuple[list[IssueDraft], list[ExtractedClaim], int, int, float]:
     """单次合并调用（Tool Calling）：结合 Skills 交叉复核本地线索 + 深度精校 + 精准权威声明抽取。"""
     para_map = {p.idx: p for p in chunk}
     body = "\n".join(f"[{p.idx}] {p.text}" for p in chunk)
@@ -135,8 +135,9 @@ async def _audit_single_chunk(
         model=settings.deepseek_model,
     )
     tokens = usage.get("total_tokens", 0)
+    cost = float(usage.get("cost_rmb", 0.0))
     if not isinstance(res, dict):
-        return [], [], 1, tokens
+        return [], [], 1, tokens, cost
 
     final_issues: list[IssueDraft] = []
     seen_keys: set[tuple[int, str]] = set()
@@ -194,7 +195,7 @@ async def _audit_single_chunk(
             )
         )
 
-    return final_issues, claims, 1, tokens
+    return final_issues, claims, 1, tokens, cost
 
 
 async def run_book_pipeline(book_id: int) -> None:
@@ -220,7 +221,7 @@ async def run_book_pipeline(book_id: int) -> None:
         chunks = split_chunks(paragraphs)
         conn.execute("DELETE FROM issues WHERE book_id = ? AND status = 'pending'", (book_id,))
         conn.execute(
-            "UPDATE books SET status = 'running', total_chunks = ?, done_chunks = 0, api_calls = 0, total_tokens = 0, last_error = '' WHERE id = ?",
+            "UPDATE books SET status = 'running', total_chunks = ?, done_chunks = 0, api_calls = 0, total_tokens = 0, est_cost_rmb = 0, last_error = '' WHERE id = ?",
             (len(chunks), book_id),
         )
 
@@ -247,26 +248,28 @@ async def run_book_pipeline(book_id: int) -> None:
     done_count = 0
     total_calls = 0
     total_tokens = 0
+    total_cost = 0.0
     errors: list[str] = []
     all_claims: list[ExtractedClaim] = []
 
     async def process_chunk(chunk: list[Paragraph]) -> None:
-        nonlocal done_count, total_calls, total_tokens
+        nonlocal done_count, total_calls, total_tokens, total_cost
         chunk_clues = [c for p in chunk for c in clues_by_para.get(p.idx, [])]
         async with sem:
             try:
-                issues, claims, calls, toks = await _audit_single_chunk(
+                issues, claims, calls, toks, cost = await _audit_single_chunk(
                     chunk, chunk_clues, ignored_fps, whitelist_terms
                 )
                 total_calls += calls
                 total_tokens += toks
+                total_cost = round(total_cost + cost, 4)
                 all_claims.extend(claims)
                 with get_conn() as conn:
                     _save_issues(conn, book_id, issues)
                     done_count += 1
                     conn.execute(
-                        "UPDATE books SET done_chunks = ?, api_calls = ?, total_tokens = ? WHERE id = ?",
-                        (done_count, total_calls, total_tokens, book_id),
+                        "UPDATE books SET done_chunks = ?, api_calls = ?, total_tokens = ?, est_cost_rmb = ? WHERE id = ?",
+                        (done_count, total_calls, total_tokens, total_cost, book_id),
                     )
             except Exception as e:
                 # 单片 API 异常时，保留该片高置信本地线索兜底并记录错误
@@ -321,8 +324,8 @@ async def run_book_pipeline(book_id: int) -> None:
 
         with get_conn() as conn:
             conn.execute(
-                "UPDATE books SET status = 'completed', api_calls = ?, total_tokens = ?, last_error = ? WHERE id = ?",
-                (total_calls, total_tokens, " | ".join(errors[:2]), book_id),
+                "UPDATE books SET status = 'completed', api_calls = ?, total_tokens = ?, est_cost_rmb = ?, last_error = ? WHERE id = ?",
+                (total_calls, total_tokens, total_cost, " | ".join(errors[:2]), book_id),
             )
     except Exception as e:
         with get_conn() as conn:

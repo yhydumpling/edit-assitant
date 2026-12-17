@@ -116,6 +116,8 @@ def init_db(db_path=None) -> None:
             conn.execute("ALTER TABLE books ADD COLUMN total_tokens INTEGER NOT NULL DEFAULT 0")
         if "last_error" not in cols:
             conn.execute("ALTER TABLE books ADD COLUMN last_error TEXT NOT NULL DEFAULT ''")
+        if "est_cost_rmb" not in cols:
+            conn.execute("ALTER TABLE books ADD COLUMN est_cost_rmb REAL NOT NULL DEFAULT 0.0")
 
 
 @contextmanager

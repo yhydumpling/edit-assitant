@@ -40,15 +40,20 @@ def _load_dotenv() -> None:
 _load_dotenv()
 
 
+APP_VERSION = "v0.4.0"
+GITHUB_REPO = "yhydumpling/edit-assitant"
+
 class Settings:
     def __init__(self) -> None:
         self.deepseek_api_key: str = os.getenv("DEEPSEEK_API_KEY", "")
         self.deepseek_base_url: str = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
         self.deepseek_model: str = os.getenv("DEEPSEEK_MODEL", "deepseek-flash")
         self.deepseek_pro_model: str = os.getenv("DEEPSEEK_PRO_MODEL", "deepseek-flash")
+        self.fast_no_thinking: bool = os.getenv("FAST_NO_THINKING", "true").lower() == "true"
         self.prefer_offpeak: bool = os.getenv("PREFER_OFFPEAK", "false").lower() == "true"
         self.search_provider: str = os.getenv("SEARCH_API_PROVIDER", "none")
         self.search_api_key: str = os.getenv("SEARCH_API_KEY", "")
+        self.update_mirror: str = os.getenv("UPDATE_MIRROR", "")
         self._load_saved()
 
     def _load_saved(self) -> None:
@@ -69,9 +74,11 @@ class Settings:
             "deepseek_base_url": self.deepseek_base_url,
             "deepseek_model": self.deepseek_model,
             "deepseek_pro_model": self.deepseek_pro_model,
+            "fast_no_thinking": self.fast_no_thinking,
             "prefer_offpeak": self.prefer_offpeak,
             "search_provider": self.search_provider,
             "search_api_key": self.search_api_key,
+            "update_mirror": self.update_mirror,
         }
         (DATA_DIR / "settings.json").write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 

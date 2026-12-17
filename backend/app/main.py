@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.config import (
+    APP_VERSION,
     CUSTOM_TEMPLATES_DIR,
     EXPORTS_DIR,
     FRONTEND_DIST_DIR,
@@ -21,6 +22,7 @@ from app.config import (
     is_offpeak_beijing,
     settings,
 )
+from app.updater import check_latest_release, download_and_apply_update
 from app.db import get_conn, init_db, now_iso, row_to_dict
 from app.exporters.ledger_export import export_proofread_log_docx, export_provenance_xlsx
 from app.exporters.pdf_export import export_pdf_revised
@@ -63,9 +65,16 @@ class SettingsBody(BaseModel):
     deepseek_base_url: str | None = None
     deepseek_model: str | None = None
     deepseek_pro_model: str | None = None
+    fast_no_thinking: bool | None = None
     prefer_offpeak: bool | None = None
     search_provider: str | None = None
     search_api_key: str | None = None
+    update_mirror: str | None = None
+
+
+class ApplyUpdateBody(BaseModel):
+    download_url: str
+    target_version: str
 
 
 class WhitelistBody(BaseModel):
@@ -78,6 +87,7 @@ class WhitelistBody(BaseModel):
 def health() -> dict[str, Any]:
     return {
         "ok": True,
+        "version": APP_VERSION,
         "model": settings.deepseek_model,
         "has_api_key": bool(settings.deepseek_api_key),
         "is_offpeak_now": is_offpeak_beijing(),
@@ -85,15 +95,28 @@ def health() -> dict[str, Any]:
     }
 
 
+@app.get("/api/update/check")
+async def api_check_update() -> dict[str, Any]:
+    return await check_latest_release()
+
+
+@app.post("/api/update/apply")
+async def api_apply_update(body: ApplyUpdateBody) -> dict[str, Any]:
+    return await download_and_apply_update(body.download_url, body.target_version)
+
+
 @app.get("/api/settings")
 def get_settings() -> dict[str, Any]:
     return {
+        "version": APP_VERSION,
         "has_api_key": bool(settings.deepseek_api_key),
         "deepseek_base_url": settings.deepseek_base_url,
         "deepseek_model": settings.deepseek_model,
         "deepseek_pro_model": settings.deepseek_pro_model,
+        "fast_no_thinking": settings.fast_no_thinking,
         "prefer_offpeak": settings.prefer_offpeak,
         "search_provider": settings.search_provider,
+        "update_mirror": settings.update_mirror,
         "is_offpeak_now": is_offpeak_beijing(),
         "exports_dir": str(EXPORTS_DIR),
     }
@@ -109,12 +132,16 @@ def update_settings(body: SettingsBody) -> dict[str, Any]:
         settings.deepseek_model = body.deepseek_model.strip()
     if body.deepseek_pro_model:
         settings.deepseek_pro_model = body.deepseek_pro_model.strip()
+    if body.fast_no_thinking is not None:
+        settings.fast_no_thinking = body.fast_no_thinking
     if body.prefer_offpeak is not None:
         settings.prefer_offpeak = body.prefer_offpeak
     if body.search_provider is not None:
         settings.search_provider = body.search_provider.strip()
     if body.search_api_key is not None:
         settings.search_api_key = body.search_api_key.strip()
+    if body.update_mirror is not None:
+        settings.update_mirror = body.update_mirror.strip()
     settings.save()
     return get_settings()
 

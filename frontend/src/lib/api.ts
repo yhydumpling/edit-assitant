@@ -10,6 +10,7 @@ export interface Book {
   char_count: number;
   api_calls?: number;
   total_tokens?: number;
+  est_cost_rmb?: number;
   last_error?: string;
   profile: Record<string, any>;
   metrics?: Record<string, any>;
@@ -94,6 +95,23 @@ export const api = {
       body: JSON.stringify(body),
     }),
   testApi: () => request<{ ok: boolean; model?: string; latency_ms?: number; usage?: any; error?: string }>("/api/settings/test", { method: "POST" }),
+  checkUpdate: () =>
+    request<{
+      ok: boolean;
+      current_version: string;
+      latest_version?: string;
+      has_update?: boolean;
+      release_url?: string;
+      download_url?: string;
+      is_frozen?: boolean;
+      error?: string;
+    }>("/api/update/check"),
+  applyUpdate: (download_url: string, target_version: string) =>
+    request<{ ok: boolean; message?: string; error?: string }>("/api/update/apply", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ download_url, target_version }),
+    }),
   rerunBook: (bookId: number) => request<{ started: boolean }>(`/api/books/${bookId}/run`, { method: "POST" }),
   openExportsFolder: () => request<{ ok: boolean; exports_dir: string }>("/api/exports/open-folder", { method: "POST" }),
   exportUrl: (bookId: number, kind: string) => `/api/books/${bookId}/export/${kind}`,

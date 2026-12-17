@@ -7,7 +7,24 @@ from typing import Any
 
 import httpx
 
-from app.config import SKILLS_DIR, settings
+from app.config import SKILLS_DIR, is_offpeak_beijing, settings
+
+
+def estimate_cost_rmb(model: str, usage: dict[str, Any]) -> float:
+    """按 DeepSeek V4 官方峰谷 + 缓存命中单价估算人民币花费。"""
+    offpeak = 0.5 if is_offpeak_beijing() else 1.0
+    is_pro = "pro" in (model or "").lower()
+    in_miss_rate = (9.0 if is_pro else 2.0) * offpeak
+    in_hit_rate = (0.30 if is_pro else 0.04) * offpeak
+    out_rate = (27.0 if is_pro else 8.0) * offpeak
+
+    hit = int(usage.get("prompt_cache_hit_tokens", 0))
+    miss = int(usage.get("prompt_cache_miss_tokens", 0))
+    if hit == 0 and miss == 0:
+        miss = int(usage.get("prompt_tokens", 0))
+    comp = int(usage.get("completion_tokens", 0))
+    cost = (miss * in_miss_rate + hit * in_hit_rate + comp * out_rate) / 1_000_000
+    return round(cost, 4)
 
 
 def load_skills_prompt() -> str:
@@ -71,9 +88,15 @@ async def call_tool_with_usage(
         ],
         "tool_choice": {"type": "function", "function": {"name": tool_name}},
     }
+    if settings.fast_no_thinking and "flash" in target_model:
+        payload["thinking"] = {"type": "disabled"}
 
     async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(_api_url(), json=payload, headers=headers)
+        if resp.status_code == 400 and "thinking" in payload:
+            # 某些兼容端点不识别 thinking 参数，自动去掉重试
+            payload.pop("thinking", None)
+            resp = await client.post(_api_url(), json=payload, headers=headers)
         if resp.status_code == 400:
             # 兼容不支持强制 tool_choice 的第三方端点：降级为纯文本 JSON
             return await chat_json_with_usage(
@@ -91,6 +114,7 @@ async def call_tool_with_usage(
         "total_tokens": int(usage_raw.get("total_tokens", 0)),
         "prompt_tokens": int(usage_raw.get("prompt_tokens", 0)),
         "completion_tokens": int(usage_raw.get("completion_tokens", 0)),
+        "cost_rmb": estimate_cost_rmb(target_model, usage_raw),
     }
     msg = body["choices"][0]["message"]
     tool_calls = msg.get("tool_calls") or []

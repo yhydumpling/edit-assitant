@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { BookOpen, FileSpreadsheet, PanelLeftClose, PanelLeftOpen, Settings, Upload } from "lucide-react";
+import { ArrowUpCircle, BookOpen, FileSpreadsheet, PanelLeftClose, PanelLeftOpen, Settings, Upload } from "lucide-react";
 import { api, Book, IssueRow, ParagraphRow } from "@/lib/api";
 import { BookProfileForm } from "@/components/BookProfileForm";
 import { ProofreadPane } from "@/components/ProofreadPane";
@@ -14,6 +14,9 @@ export default function App() {
   const [uploading, setUploading] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(236);
+  const [updateInfo, setUpdateInfo] = useState<any>(null);
+  const [updating, setUpdating] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
   const loadBooks = async () => {
@@ -27,7 +30,38 @@ export default function App() {
     setDetail(d);
   };
 
-  useEffect(() => { loadBooks(); }, []);
+  const handleCheckUpdate = async () => {
+    setUpdateMsg("检查中...");
+    const res = await api.checkUpdate();
+    setUpdateInfo(res);
+    if (!res.ok) setUpdateMsg(res.error || "检查失败");
+    else if (res.has_update) setUpdateMsg(`发现新版 ${res.latest_version}`);
+    else setUpdateMsg(`已是最新 (${res.current_version})`);
+  };
+
+  const handleApplyUpdate = async () => {
+    if (!updateInfo?.download_url || !updateInfo?.latest_version) return;
+    setUpdating(true);
+    setUpdateMsg("正在下载并升级，请稍候...");
+    try {
+      const res = await api.applyUpdate(updateInfo.download_url, updateInfo.latest_version);
+      if (res.ok) {
+        setUpdateMsg(res.message || "更新中，即将自动刷新...");
+        setTimeout(() => window.location.reload(), 6500);
+      } else {
+        setUpdateMsg(res.error || "更新失败");
+        setUpdating(false);
+      }
+    } catch (e: any) {
+      setUpdateMsg(e?.message || "更新请求失败");
+      setUpdating(false);
+    }
+  };
+
+  useEffect(() => {
+    loadBooks();
+    api.checkUpdate().then(setUpdateInfo).catch(() => {});
+  }, []);
   useEffect(() => { if (activeBookId) loadDetail(activeBookId); }, [activeBookId]);
 
   useEffect(() => {
@@ -123,6 +157,23 @@ export default function App() {
                   </div>
                 </button>
               ))}
+            </div>
+
+            {/* 底部版本号与一键检查/自动更新 */}
+            <div className="border-t border-border pt-2.5 space-y-1.5 text-xs">
+              <div className="flex items-center justify-between text-muted-foreground">
+                <span>{updateInfo?.current_version || "v0.4.0"}</span>
+                <button onClick={handleCheckUpdate} disabled={updating} className="hover:text-foreground hover:underline">
+                  检查更新
+                </button>
+              </div>
+              {updateInfo?.has_update && (
+                <Button size="sm" className="w-full" onClick={handleApplyUpdate} disabled={updating}>
+                  <ArrowUpCircle className="w-3.5 h-3.5" />
+                  {updating ? "正在升级..." : `一键升级到 ${updateInfo.latest_version}`}
+                </Button>
+              )}
+              {updateMsg && <div className="text-[11px] text-muted-foreground leading-snug">{updateMsg}</div>}
             </div>
           </aside>
           <div

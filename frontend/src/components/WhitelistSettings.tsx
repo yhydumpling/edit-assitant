@@ -36,8 +36,10 @@ export function WhitelistSettings() {
       deepseek_base_url: cfg.deepseek_base_url,
       deepseek_model: cfg.deepseek_model,
       deepseek_pro_model: cfg.deepseek_pro_model,
+      fast_no_thinking: cfg.fast_no_thinking,
       prefer_offpeak: cfg.prefer_offpeak,
       search_provider: cfg.search_provider,
+      update_mirror: cfg.update_mirror,
     };
     if (apiKeyInput.trim()) payload.deepseek_api_key = apiKeyInput.trim();
     await api.saveSettings(payload);
@@ -117,6 +119,24 @@ export function WhitelistSettings() {
             />
           </label>
         </div>
+
+        <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer select-none pt-0.5">
+          <input
+            type="checkbox"
+            checked={cfg.fast_no_thinking ?? true}
+            onChange={(e) => setCfg({ ...cfg, fast_no_thinking: e.target.checked })}
+          />
+          高速省钱模式（常规审校关闭冗余思考，提速约 2 倍、费用省约一半）
+        </label>
+
+        <label className="block space-y-1">
+          <span className="text-xs text-muted-foreground">可选：GitHub 更新加速前缀（如直连慢可填镜像前缀，留空直连）</span>
+          <Input
+            placeholder="留空直连 GitHub（示例：https://gh-proxy.com/）"
+            value={cfg.update_mirror || ""}
+            onChange={(e) => setCfg({ ...cfg, update_mirror: e.target.value })}
+          />
+        </label>
 
         {testResult && (
           <div

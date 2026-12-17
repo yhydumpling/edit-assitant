@@ -190,6 +190,37 @@ class TestEditorialCore(unittest.TestCase):
             wb2 = load_workbook(out_xlsx)
             self.assertEqual(wb2.active["B1"].value, "量子光学")
 
+    def test_pdf_line_merge_and_cost_estimate(self) -> None:
+        from app.llm.deepseek import estimate_cost_rmb
+        from app.parsers.document import _should_merge_lines
+
+        # 同一自然段跨行断句：上一行未到句号且接近右边距 -> 应合并
+        self.assertTrue(
+            _should_merge_lines(
+                "2024年7月，党的二十届三中全会正式通过《中共中央",
+                [50, 100, 480, 114],
+                "关于进一步全面深化改革、推进中国式现代化的决定》。",
+                [50, 120, 410, 134],
+                50, 490,
+            )
+        )
+        # 下一行有首行缩进（新自然段）-> 不合并
+        self.assertFalse(
+            _should_merge_lines(
+                "上一段正常结束。",
+                [50, 100, 220, 114],
+                "新一段开头文字。",
+                [78, 120, 480, 134],
+                50, 490,
+            )
+        )
+        cost = estimate_cost_rmb(
+            "deepseek-flash",
+            {"prompt_cache_hit_tokens": 100000, "prompt_cache_miss_tokens": 200000, "completion_tokens": 50000},
+        )
+        self.assertGreater(cost, 0.0)
+        self.assertLess(cost, 2.0)
+
 
 if __name__ == "__main__":
     unittest.main()
