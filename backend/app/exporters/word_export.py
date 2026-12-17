@@ -43,7 +43,7 @@ def _highlight_and_comment(doc: Document, paragraph, wrong: str, comment_text: s
             r2.font.size = base_font_size
 
     if hasattr(doc, "add_comment"):
-        doc.add_comment(runs=[target_run], text=comment_text, author=author, initials="AI")
+        doc.add_comment(runs=[target_run], text=comment_text, author="", initials="")
     return True
 
 
@@ -76,10 +76,8 @@ def export_word_revised(
             continue
 
         if track_changes:
-            note = f"【{item['category']}】建议改为：{right or '（建议删除）'}\n依据：{item['reason']}"
-            if item.get("source_url"):
-                note += f"\n权威出处：{item['source_url']}"
-            _highlight_and_comment(doc, para, wrong, note, author)
+            note = f"原：{wrong}\n改：{right or '删除'}"
+            _highlight_and_comment(doc, para, wrong, note, "")
         else:
             if wrong in para.text:
                 para.text = para.text.replace(wrong, right, 1)

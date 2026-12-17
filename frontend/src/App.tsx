@@ -1,8 +1,19 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowUpCircle, BookOpen, FileSpreadsheet, PanelLeftClose, PanelLeftOpen, Settings, Upload } from "lucide-react";
+import {
+  ArrowUpCircle,
+  BookOpen,
+  FileSpreadsheet,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Settings,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { api, Book, IssueRow, ParagraphRow } from "@/lib/api";
 import { BookProfileForm } from "@/components/BookProfileForm";
 import { ProofreadPane } from "@/components/ProofreadPane";
+import { SkillsAndSources } from "@/components/SkillsAndSources";
 import { WhitelistSettings } from "@/components/WhitelistSettings";
 import { Button } from "@/components/ui/primitives";
 
@@ -10,7 +21,7 @@ export default function App() {
   const [books, setBooks] = useState<Book[]>([]);
   const [activeBookId, setActiveBookId] = useState<number | null>(null);
   const [detail, setDetail] = useState<{ book: Book; paragraphs: ParagraphRow[]; issues: IssueRow[] } | null>(null);
-  const [tab, setTab] = useState<"proofread" | "forms" | "settings">("proofread");
+  const [tab, setTab] = useState<"proofread" | "forms" | "skills" | "settings">("proofread");
   const [uploading, setUploading] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [sidebarWidth, setSidebarWidth] = useState(236);
@@ -19,10 +30,16 @@ export default function App() {
   const [updateMsg, setUpdateMsg] = useState("");
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const loadBooks = async () => {
+  const loadBooks = async (selectId?: number | null) => {
     const list = await api.listBooks();
     setBooks(list);
-    if (!activeBookId && list.length > 0) setActiveBookId(list[0].id);
+    if (selectId !== undefined) {
+      setActiveBookId(selectId);
+    } else if (!activeBookId && list.length > 0) {
+      setActiveBookId(list[0].id);
+    } else if (activeBookId && !list.some((b) => b.id === activeBookId)) {
+      setActiveBookId(list[0]?.id ?? null);
+    }
   };
 
   const loadDetail = async (id: number) => {
@@ -62,7 +79,14 @@ export default function App() {
     loadBooks();
     api.checkUpdate().then(setUpdateInfo).catch(() => {});
   }, []);
-  useEffect(() => { if (activeBookId) loadDetail(activeBookId); }, [activeBookId]);
+
+  useEffect(() => {
+    if (activeBookId) {
+      loadDetail(activeBookId);
+    } else {
+      setDetail(null);
+    }
+  }, [activeBookId]);
 
   useEffect(() => {
     if (!detail || detail.book.status !== "running") return;
@@ -76,13 +100,19 @@ export default function App() {
     setUploading(true);
     try {
       const created = await api.uploadBook(file);
-      await loadBooks();
-      setActiveBookId(created.id);
+      await loadBooks(created.id);
       setTab("proofread");
     } finally {
       setUploading(false);
       e.target.value = "";
     }
+  };
+
+  const handleDeleteBook = async (e: React.MouseEvent, id: number, title: string) => {
+    e.stopPropagation();
+    if (!window.confirm(`确定删除书稿工作区《${title}》吗？（不会影响其他书稿）`)) return;
+    await api.deleteBook(id);
+    await loadBooks();
   };
 
   const startSidebarResize = (e: React.MouseEvent) => {
@@ -119,13 +149,14 @@ export default function App() {
             </div>
 
             <Button size="sm" onClick={() => fileRef.current?.click()} disabled={uploading} className="w-full">
-              <Upload className="w-3.5 h-3.5" /> {uploading ? "解析中..." : "上传书稿 (PDF/Word)"}
+              <Upload className="w-3.5 h-3.5" /> {uploading ? "解析中..." : "新建书稿工作区"}
             </Button>
 
             <nav className="space-y-0.5">
               {[
                 ["proofread", "在线改稿", BookOpen],
                 ["forms", "模板填表", FileSpreadsheet],
+                ["skills", "Skills 与权威源", Sparkles],
                 ["settings", "白名单与配置", Settings],
               ].map(([key, label, Icon]: any) => (
                 <button
@@ -141,28 +172,39 @@ export default function App() {
             </nav>
 
             <div className="border-t border-border pt-2.5 flex-1 overflow-y-auto space-y-1">
-              <div className="text-xs text-muted-foreground px-1">书稿</div>
+              <div className="text-xs text-muted-foreground px-1">独立书稿工作区（互不覆盖）</div>
               {books.map((b) => (
-                <button
+                <div
                   key={b.id}
-                  onClick={() => setActiveBookId(b.id)}
-                  className={`w-full text-left px-2.5 py-2 rounded-md text-xs transition-colors ${
-                    activeBookId === b.id ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/50"
+                  onClick={() => {
+                    setActiveBookId(b.id);
+                    if (tab === "settings" || tab === "skills") setTab("proofread");
+                  }}
+                  className={`group flex items-start justify-between gap-1 px-2.5 py-2 rounded-md text-xs cursor-pointer transition-colors ${
+                    activeBookId === b.id ? "bg-muted font-medium border border-border" : "text-muted-foreground hover:bg-muted/50"
                   }`}
                 >
-                  <div className="truncate text-foreground">{b.title}</div>
-                  <div className="flex justify-between mt-0.5 text-[11px]">
-                    <span>{b.file_type.toUpperCase()} · {b.page_count}页</span>
-                    <span>{b.status === "running" ? `${b.done_chunks}/${b.total_chunks}` : b.status === "completed" ? "完成" : "就绪"}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-foreground">{b.title}</div>
+                    <div className="flex justify-between mt-0.5 text-[11px]">
+                      <span>{b.file_type.toUpperCase()} · {b.page_count}页</span>
+                      <span>{b.status === "running" ? `${b.done_chunks}/${b.total_chunks}` : b.status === "completed" ? "完成" : "就绪"}</span>
+                    </div>
                   </div>
-                </button>
+                  <button
+                    onClick={(e) => handleDeleteBook(e, b.id, b.title)}
+                    title="删除该书稿工作区"
+                    className="opacity-0 group-hover:opacity-100 p-0.5 text-muted-foreground hover:text-red-600 transition-opacity shrink-0"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               ))}
             </div>
 
-            {/* 底部版本号与一键检查/自动更新 */}
             <div className="border-t border-border pt-2.5 space-y-1.5 text-xs">
               <div className="flex items-center justify-between text-muted-foreground">
-                <span>{updateInfo?.current_version || "v0.4.0"}</span>
+                <span>{updateInfo?.current_version || "v0.6.0"}</span>
                 <button onClick={handleCheckUpdate} disabled={updating} className="hover:text-foreground hover:underline">
                   检查更新
                 </button>
@@ -193,6 +235,9 @@ export default function App() {
           <button onClick={() => setTab("forms")} className={`p-1.5 rounded ${tab === "forms" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} title="模板填表">
             <FileSpreadsheet className="w-4 h-4" />
           </button>
+          <button onClick={() => setTab("skills")} className={`p-1.5 rounded ${tab === "skills" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} title="Skills 与权威源">
+            <Sparkles className="w-4 h-4" />
+          </button>
           <button onClick={() => setTab("settings")} className={`p-1.5 rounded ${tab === "settings" ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} title="配置">
             <Settings className="w-4 h-4" />
           </button>
@@ -202,19 +247,22 @@ export default function App() {
       <main className="flex-1 p-5 overflow-y-auto min-w-0">
         {tab === "settings" ? (
           <WhitelistSettings />
+        ) : tab === "skills" ? (
+          <SkillsAndSources activeBookId={activeBookId} />
         ) : !detail ? (
           <div className="h-full flex items-center justify-center text-sm text-muted-foreground">
-            点击左侧“上传书稿 (PDF/Word)”开始审校
+            点击左侧“新建书稿工作区”上传 PDF / Word 开始审校（每本书稿相互独立）
           </div>
         ) : tab === "proofread" ? (
           <ProofreadPane
+            key={detail.book.id}
             book={detail.book}
             paragraphs={detail.paragraphs}
             issues={detail.issues}
             onRefresh={() => loadDetail(detail.book.id)}
           />
         ) : (
-          <BookProfileForm book={detail.book} onSaved={() => loadDetail(detail.book.id)} />
+          <BookProfileForm key={detail.book.id} book={detail.book} onSaved={() => loadDetail(detail.book.id)} />
         )}
       </main>
     </div>

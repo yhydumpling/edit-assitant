@@ -86,6 +86,42 @@ export const api = {
       body: JSON.stringify(payload),
     }),
   deleteIssue: (id: number) => request<{ ok: boolean }>(`/api/issues/${id}`, { method: "DELETE" }),
+  deleteBook: (id: number) => request<{ ok: boolean }>(`/api/books/${id}`, { method: "DELETE" }),
+  listSkills: () => request<{ name: string; description: string; content: string }[]>("/api/skills"),
+  saveSkill: (name: string, content: string) =>
+    request<{ name: string; content: string }>(`/api/skills/${name}`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+    }),
+  learnSkillFromReview: (skillName: string, file: File) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return request<{ ok: boolean; summary?: string; changes?: string[]; updated_content?: string; error?: string }>(
+      `/api/skills/${skillName}/learn-review`,
+      { method: "POST", body: fd }
+    );
+  },
+  learnSkillFromFeedback: (skillName: string, bookId = 0) =>
+    request<{ ok: boolean; summary?: string; changes?: string[]; updated_content?: string; error?: string }>(
+      `/api/skills/${skillName}/learn-feedback?book_id=${bookId}`,
+      { method: "POST" }
+    ),
+  listAuthoritySources: () => request<any[]>("/api/authority-sources"),
+  addAuthoritySource: (body: Record<string, any>) =>
+    request<any[]>("/api/authority-sources", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  importAuthoritySources: (text: string, file?: File | null) => {
+    const fd = new FormData();
+    if (text) fd.append("text", text);
+    if (file) fd.append("file", file);
+    return request<any[]>("/api/authority-sources/import", { method: "POST", body: fd });
+  },
+  toggleAuthoritySource: (id: string) => request<any[]>(`/api/authority-sources/${id}/toggle`, { method: "PUT" }),
+  deleteAuthoritySource: (id: string) => request<any[]>(`/api/authority-sources/${id}`, { method: "DELETE" }),
   pdfPageImgUrl: (bookId: number, page: number, scale = 1.6) =>
     `/api/books/${bookId}/pdf/page/${page}?scale=${scale}`,
   getPdfOverlay: (bookId: number, page: number) =>

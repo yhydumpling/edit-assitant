@@ -253,8 +253,19 @@ class TestEditorialCore(unittest.TestCase):
             out_pdf = export_pdf_revised(pdf_path, [manual_issue], Path(tmp) / "traced.pdf")
             out_doc = fitz.open(out_pdf)
             annots = list(out_doc[0].annots() or [])
+            content = annots[0].info.get("content", "")
             out_doc.close()
             self.assertEqual(len(annots), 1)
+            self.assertEqual(content, "原：Manual\n改：Human")
+
+    def test_skills_and_authority_sources(self) -> None:
+        from app.skills_manager import list_skills
+        from app.verify.authority import load_authority_sources
+
+        skills = list_skills()
+        self.assertGreaterEqual(len(skills), 4)
+        sources = load_authority_sources()
+        self.assertTrue(any("jhsjk.people.cn" in s.get("domain", "") for s in sources))
 
 
 if __name__ == "__main__":

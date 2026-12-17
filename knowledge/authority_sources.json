@@ -1,0 +1,62 @@
+[
+  {
+    "id": "jhsjk",
+    "name": "人民网《习近平系列重要讲话数据库》",
+    "domain": "jhsjk.people.cn",
+    "search_url": "https://jhsjk.people.cn/result?keywords={q}",
+    "category": "leader_speech",
+    "priority": 1,
+    "enabled": true,
+    "note": "现任国家主席重要讲话与指示批示首选库"
+  },
+  {
+    "id": "gov_policy",
+    "name": "中国政府网政策文件库",
+    "domain": "gov.cn",
+    "search_url": "https://sousuo.www.gov.cn/sousuo/search.shtml?code=17da70961a7&searchWord={q}",
+    "category": "policy_doc",
+    "priority": 2,
+    "enabled": true,
+    "note": "国务院及中央部委正式政策文件"
+  },
+  {
+    "id": "npc_law",
+    "name": "国家法律法规数据库（全国人大）",
+    "domain": "flk.npc.gov.cn",
+    "search_url": "https://flk.npc.gov.cn/index.html?search={q}",
+    "category": "law_statute",
+    "priority": 3,
+    "enabled": true,
+    "note": "宪法、现行法律、行政法规与司法解释"
+  },
+  {
+    "id": "party_12371",
+    "name": "共产党员网文献库",
+    "domain": "12371.cn",
+    "search_url": "https://www.12371.cn/",
+    "category": "party_history",
+    "priority": 4,
+    "enabled": true,
+    "note": "党章党规、全会公报与党史文献"
+  },
+  {
+    "id": "dswxyjy",
+    "name": "中央党史和文献研究院",
+    "domain": "dswxyjy.org.cn",
+    "search_url": "https://www.dswxyjy.org.cn/",
+    "category": "party_history",
+    "priority": 5,
+    "enabled": true,
+    "note": "历代领导人文选与重要历史文献"
+  },
+  {
+    "id": "stats",
+    "name": "国家统计局",
+    "domain": "stats.gov.cn",
+    "search_url": "https://www.stats.gov.cn/",
+    "category": "macro_stats",
+    "priority": 6,
+    "enabled": true,
+    "note": "权威宏观经济与统计公报数据"
+  }
+]

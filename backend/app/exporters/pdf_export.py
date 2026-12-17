@@ -50,15 +50,7 @@ def export_pdf_revised(
             rects = [fitz.Rect(*saved_bbox)]
         else:
             rects = _find_highlight_rects(page, wrong)
-        note_lines = [
-            f"#{idx}【{item['category']}】",
-            f"原文：{wrong}",
-            f"改为：{right or '（建议删除）'}",
-            f"依据：{item['reason']}",
-        ]
-        if item.get("source_url"):
-            note_lines.append(f"权威出处：{item['source_url']}")
-        note = "\n".join(note_lines)
+        note = f"原：{wrong}\n改：{right or '删除'}"
 
         if rects:
             hl = page.add_highlight_annot(rects)
@@ -70,12 +62,11 @@ def export_pdf_revised(
             else:
                 color = (1.0, 0.94, 0.38)
             hl.set_colors(stroke=color)
-            hl.set_info(title=f"Editorial-AI #{idx}", content=note)
+            hl.set_info(title="", content=note)
             hl.update()
         else:
-            # 若原页图片化导致无文字坐标，在页右上角按序挂便签注释避免漏掉修改记录
             annot = page.add_text_annot((page.rect.width - 36, 40 + (idx % 20) * 22), note, icon="Comment")
-            annot.set_info(title=f"Editorial-AI #{idx}")
+            annot.set_info(title="")
             annot.update()
 
     out = Path(output_path)

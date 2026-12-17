@@ -2,16 +2,40 @@ from __future__ import annotations
 
 import difflib
 import html
+import json
 import re
 from dataclasses import dataclass
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 import httpx
 
-from app.config import settings
+from app.config import KNOWLEDGE_DIR, settings
 from app.llm.deepseek import chat_json
 from app.models import IssueDraft, Paragraph
 from app.rules.l1_engine import make_fingerprint
+
+SOURCES_FILE = KNOWLEDGE_DIR / "authority_sources.json"
+
+
+def load_authority_sources() -> list[dict]:
+    if SOURCES_FILE.exists():
+        return json.loads(SOURCES_FILE.read_text(encoding="utf-8"))
+    return []
+
+
+def save_authority_sources(items: list[dict]) -> list[dict]:
+    SOURCES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SOURCES_FILE.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+    return items
+
+
+def _pick_preferred_sources(claim_type: str) -> list[dict]:
+    """优先取用户自维护且启用的对应分类权威网站，按 priority 排序；再补全部启用网站。"""
+    all_enabled = [s for s in load_authority_sources() if s.get("enabled", True)]
+    all_enabled.sort(key=lambda x: int(x.get("priority", 99)))
+    matched = [s for s in all_enabled if s.get("category") in (claim_type, "all", "")]
+    rest = [s for s in all_enabled if s not in matched]
+    return matched + rest
 
 # 分类路由官方权威数据源
 AUTHORITY_ROUTES: dict[str, dict[str, str]] = {
@@ -165,30 +189,39 @@ async def extract_claims_l2(paragraphs: list[Paragraph]) -> list[ExtractedClaim]
 
 
 async def search_official_source(claim: ExtractedClaim) -> dict[str, str]:
-    """按声明类型路由至官方权威数据库或可插拔权威白名单搜索 API。"""
-    route = AUTHORITY_ROUTES.get(claim.claim_type, AUTHORITY_ROUTES["policy_doc"])
-    fallback_url = route["search_url"].format(q=quote(claim.query))
+    """优先从用户维护的权威网站库查找用词，再叠加外部搜索与模型自身知识复核。"""
+    preferred = _pick_preferred_sources(claim.claim_type)
+    primary = preferred[0] if preferred else AUTHORITY_ROUTES.get(claim.claim_type, AUTHORITY_ROUTES["policy_doc"])
+    primary_domain = primary.get("domain") or urlparse(primary.get("search_url", "")).netloc
+    raw_search_url = primary.get("search_url") or f"https://{primary_domain}/"
+    fallback_url = raw_search_url.format(q=quote(claim.query)) if "{q}" in raw_search_url else raw_search_url
+    custom_domains = [
+        s.get("domain") or urlparse(s.get("search_url", "")).netloc
+        for s in preferred
+        if s.get("domain") or s.get("search_url")
+    ]
+    allowed_domains = tuple(dict.fromkeys([*custom_domains, *OFFICIAL_WHITELIST_DOMAINS]))
 
-    # 1. 若配置了博查或 Tavily 搜索 API，限定权威白名单域精准检索
+    # 1. 若配置了博查或 Tavily 搜索 API，优先限定在用户维护的权威域名内检索
     if settings.search_provider == "bocha" and settings.search_api_key:
-        hit = await _search_bocha(claim.query, route["domain"])
+        hit = await _search_bocha(claim.query, primary_domain, allowed_domains)
         if hit:
-            return {"route_source": route["name"], **hit}
+            return {"route_source": primary["name"], **hit}
     elif settings.search_provider == "tavily" and settings.search_api_key:
-        hit = await _search_tavily(claim.query, route["domain"])
+        hit = await _search_tavily(claim.query, primary_domain, allowed_domains)
         if hit:
-            return {"route_source": route["name"], **hit}
+            return {"route_source": primary["name"], **hit}
 
     # 2. 尝试直查人民网讲话数据库公开接口（仅 leader_speech）
-    if claim.claim_type == "leader_speech":
+    if claim.claim_type == "leader_speech" and any("jhsjk.people.cn" in d for d in allowed_domains):
         hit = await _query_jhsjk(claim.query)
         if hit:
-            return {"route_source": route["name"], **hit}
+            return {"route_source": primary["name"], **hit}
 
     return {
-        "route_source": route["name"],
+        "route_source": primary["name"],
         "url": fallback_url,
-        "title": f"请点击前往 {route['name']} 核验原话",
+        "title": f"请点击前往 {primary['name']} 核验原话",
         "excerpt": "",
     }
 
@@ -216,7 +249,7 @@ async def _query_jhsjk(query: str) -> dict[str, str] | None:
         return None
 
 
-async def _search_bocha(query: str, prefer_domain: str) -> dict[str, str] | None:
+async def _search_bocha(query: str, prefer_domain: str, allowed_domains: tuple[str, ...] = OFFICIAL_WHITELIST_DOMAINS) -> dict[str, str] | None:
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
@@ -228,14 +261,14 @@ async def _search_bocha(query: str, prefer_domain: str) -> dict[str, str] | None
             pages = resp.json().get("data", {}).get("webPages", {}).get("value", [])
             for p in pages:
                 url = p.get("url", "")
-                if any(d in url for d in OFFICIAL_WHITELIST_DOMAINS):
+                if any(d and d in url for d in allowed_domains):
                     return {"url": url, "title": p.get("name", ""), "excerpt": p.get("snippet", "")[:260]}
     except Exception:
         return None
     return None
 
 
-async def _search_tavily(query: str, prefer_domain: str) -> dict[str, str] | None:
+async def _search_tavily(query: str, prefer_domain: str, allowed_domains: tuple[str, ...] = OFFICIAL_WHITELIST_DOMAINS) -> dict[str, str] | None:
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(
@@ -243,7 +276,7 @@ async def _search_tavily(query: str, prefer_domain: str) -> dict[str, str] | Non
                 json={
                     "api_key": settings.search_api_key,
                     "query": query,
-                    "include_domains": [prefer_domain, *OFFICIAL_WHITELIST_DOMAINS[:6]],
+                    "include_domains": [prefer_domain, *allowed_domains[:8]],
                     "max_results": 3,
                 },
             )

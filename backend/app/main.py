@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,8 @@ from app.llm.deepseek import test_api_connection
 from app.parsers.document import parse_document
 from app.parsers.pdf_view import extract_text_in_rect, get_pdf_page_overlay, render_pdf_page_png
 from app.pipeline.runner import run_book_pipeline
-from app.verify.authority import build_char_diff_html
+from app.skills_manager import list_skills, propose_update_from_feedback, propose_update_from_review, save_skill
+from app.verify.authority import build_char_diff_html, load_authority_sources, save_authority_sources
 
 init_db()
 
@@ -238,6 +240,16 @@ async def upload_book(file: UploadFile = File(...), auto_run: bool = True) -> di
 async def trigger_run(book_id: int) -> dict[str, Any]:
     asyncio.create_task(run_book_pipeline(book_id))
     return {"started": True, "book_id": book_id}
+
+
+@app.delete("/api/books/{book_id}")
+def delete_book(book_id: int) -> dict[str, Any]:
+    with get_conn() as conn:
+        for tbl in ("paragraphs", "issues", "provenance_logs", "ignore_fingerprints"):
+            conn.execute(f"DELETE FROM {tbl} WHERE book_id = ?", (book_id,))
+        conn.execute("DELETE FROM whitelist_terms WHERE scope = 'book' AND book_id = ?", (book_id,))
+        conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+    return {"ok": True}
 
 
 @app.get("/api/books/{book_id}")
@@ -459,6 +471,143 @@ def delete_whitelist(item_id: int) -> dict[str, Any]:
     with get_conn() as conn:
         conn.execute("DELETE FROM whitelist_terms WHERE id = ?", (item_id,))
     return {"ok": True}
+
+
+# --- Skill 维护与自进化 ---
+
+class SkillSaveBody(BaseModel):
+    content: str
+
+
+class AuthoritySourceBody(BaseModel):
+    name: str
+    search_url: str
+    domain: str = ""
+    category: str = "all"
+    priority: int = 10
+    enabled: bool = True
+    note: str = ""
+
+
+class AuthorityImportBody(BaseModel):
+    text: str  # 每行支持 “名称,网址” 或 “网址”
+
+
+@app.get("/api/skills")
+def api_list_skills() -> list[dict[str, str]]:
+    return list_skills()
+
+
+@app.put("/api/skills/{skill_name}")
+def api_save_skill(skill_name: str, body: SkillSaveBody) -> dict[str, str]:
+    return save_skill(skill_name, body.content)
+
+
+@app.post("/api/skills/{skill_name}/learn-review")
+async def api_learn_skill_from_review(skill_name: str, file: UploadFile = File(...)) -> dict[str, Any]:
+    fname = Path(file.filename or "review.txt").name
+    tmp = UPLOADS_DIR / f"review_{datetime_stamp()}_{fname}"
+    with tmp.open("wb") as f:
+        shutil.copyfileobj(file.file, f)
+    paras, _, _ = parse_document(tmp)
+    text = "\n".join(p.text for p in paras)
+    return await propose_update_from_review(skill_name, text)
+
+
+@app.post("/api/skills/{skill_name}/learn-feedback")
+async def api_learn_skill_from_feedback(skill_name: str, book_id: int = 0) -> dict[str, Any]:
+    with get_conn() as conn:
+        if book_id:
+            manuals = [dict(r) for r in conn.execute("SELECT * FROM issues WHERE book_id = ? AND (stage = '人工' OR status = 'manual') ORDER BY id DESC LIMIT 60", (book_id,))]
+            rejects = [dict(r) for r in conn.execute("SELECT * FROM issues WHERE book_id = ? AND status = 'rejected' ORDER BY id DESC LIMIT 60", (book_id,))]
+        else:
+            manuals = [dict(r) for r in conn.execute("SELECT * FROM issues WHERE stage = '人工' OR status = 'manual' ORDER BY id DESC LIMIT 60")]
+            rejects = [dict(r) for r in conn.execute("SELECT * FROM issues WHERE status = 'rejected' ORDER BY id DESC LIMIT 60")]
+    return await propose_update_from_feedback(skill_name, manuals, rejects)
+
+
+# --- 自定义权威检索网站库维护 ---
+
+@app.get("/api/authority-sources")
+def api_list_authority_sources() -> list[dict[str, Any]]:
+    return load_authority_sources()
+
+
+@app.post("/api/authority-sources")
+def api_add_authority_source(body: AuthoritySourceBody) -> list[dict[str, Any]]:
+    from urllib.parse import urlparse
+    items = load_authority_sources()
+    url = body.search_url.strip()
+    if url and not url.startswith(("http://", "https://")):
+        url = "https://" + url
+    domain = body.domain.strip() or urlparse(url).netloc
+    items.append({
+        "id": f"src_{datetime_stamp()}_{len(items)}",
+        "name": body.name.strip() or domain,
+        "domain": domain,
+        "search_url": url,
+        "category": body.category or "all",
+        "priority": body.priority,
+        "enabled": body.enabled,
+        "note": body.note.strip(),
+    })
+    return save_authority_sources(items)
+
+
+@app.post("/api/authority-sources/import")
+async def api_import_authority_sources(
+    file: UploadFile | None = File(None),
+    text: str = Form(""),
+) -> list[dict[str, Any]]:
+    """支持直接粘贴多行或上传 .txt/.csv 批量导入权威网站（每行：名称,网址 或 网址）。"""
+    from urllib.parse import urlparse
+    raw = text
+    if file and file.filename:
+        raw = (await file.read()).decode("utf-8", errors="ignore")
+    items = load_authority_sources()
+    existing_urls = {i.get("search_url") for i in items}
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = [p.strip() for p in re.split(r"[,，\t|]+", s) if p.strip()]
+        if len(parts) >= 2:
+            name, url = parts[0], parts[1]
+        else:
+            url = parts[0]
+            name = ""
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+        if url in existing_urls:
+            continue
+        existing_urls.add(url)
+        domain = urlparse(url).netloc
+        items.append({
+            "id": f"src_{datetime_stamp()}_{len(items)}",
+            "name": name or domain,
+            "domain": domain,
+            "search_url": url,
+            "category": "all",
+            "priority": len(items) + 1,
+            "enabled": True,
+            "note": "批量导入",
+        })
+    return save_authority_sources(items)
+
+
+@app.put("/api/authority-sources/{source_id}/toggle")
+def api_toggle_authority_source(source_id: str) -> list[dict[str, Any]]:
+    items = load_authority_sources()
+    for it in items:
+        if it.get("id") == source_id:
+            it["enabled"] = not it.get("enabled", True)
+    return save_authority_sources(items)
+
+
+@app.delete("/api/authority-sources/{source_id}")
+def api_delete_authority_source(source_id: str) -> list[dict[str, Any]]:
+    items = [it for it in load_authority_sources() if it.get("id") != source_id]
+    return save_authority_sources(items)
 
 
 # --- 通用任意 Word / Excel 模板上传与智能填表 ---

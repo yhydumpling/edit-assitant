@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { api, Book, IssueRow, ParagraphRow } from "@/lib/api";
 import { PdfOriginalViewer } from "./PdfOriginalViewer";
-import { Button, Input } from "./ui/primitives";
+import { Button } from "./ui/primitives";
 
 interface Props {
   book: Book;
@@ -30,9 +30,8 @@ interface NewManualDraft {
   page: number;
   line_label: string;
   para_idx: number;
-  wrong_text: string;
-  suggest_text: string;
-  reason: string;
+  original_text: string; // 自动抓取的原始文字（静默记录，用于留痕“原：...”）
+  edited_text: string;   // 用户直接在同一个大文本框里编辑改后的内容
   bbox: number[] | null;
 }
 
@@ -201,9 +200,8 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
         page: pageNum,
         line_label: extracted.line_label,
         para_idx: 0,
-        wrong_text: extracted.text,
-        suggest_text: extracted.text,
-        reason: "人工编校修改",
+        original_text: extracted.text,
+        edited_text: extracted.text,
         bbox: extracted.bbox,
       });
     } catch {
@@ -211,9 +209,8 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
         page: pageNum,
         line_label: "1",
         para_idx: 0,
-        wrong_text: "",
-        suggest_text: "",
-        reason: "人工编校修改",
+        original_text: "",
+        edited_text: "",
         bbox: pdfRect,
       });
     }
@@ -227,32 +224,34 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
       page: para.page,
       line_label: para.line_label,
       para_idx: para.idx,
-      wrong_text: sel,
-      suggest_text: sel,
-      reason: "人工编校修改",
+      original_text: sel,
+      edited_text: sel,
       bbox: null,
     });
   };
 
   const handleSaveManualDraft = async () => {
-    if (!newDraft || !newDraft.wrong_text.trim()) {
-      showNotice("请填写框选处的原文内容（若是图片内错字请手动输入原词）");
+    if (!newDraft) return;
+    const orig = newDraft.original_text.trim() || "（框选处）";
+    const edited = newDraft.edited_text.trim();
+    if (!edited && !newDraft.original_text.trim()) {
+      showNotice("请输入修改内容");
       return;
     }
     const created = await api.createManualIssue(book.id, {
       page: newDraft.page,
       line_label: newDraft.line_label,
       para_idx: newDraft.para_idx,
-      wrong_text: newDraft.wrong_text.trim(),
-      suggest_text: newDraft.suggest_text.trim(),
-      reason: newDraft.reason.trim() || "人工编校修改",
+      wrong_text: orig,
+      suggest_text: edited,
+      reason: "",
       bbox: newDraft.bbox,
     });
     setNewDraft(null);
     setStatusTab("approved");
     setSelectedId(created.id);
     setOverlayVersion((v) => v + 1);
-    showNotice(`已添加人工修改（第 ${created.page} 页），导出留痕稿与校对表时将自动包含`);
+    showNotice(`已保存第 ${created.page} 页修改并加入留痕`);
     onRefresh();
   };
 
@@ -474,18 +473,12 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
           )}
           <a
             href={api.exportUrl(book.id, "revised")}
-            onClick={() => showNotice("正在导出留痕稿（含 AI 已通过项 + 全部人工新增修改，原稿高亮+批注）")}
+            onClick={() => showNotice("正在导出留痕稿（原稿高亮标注 + 原/改简洁注释）")}
           >
             <Button size="sm"><Download className="w-3.5 h-3.5" /> 导出留痕稿</Button>
           </a>
           <a href={api.exportUrl(book.id, "revised_clean")}>
             <Button size="sm" variant="outline">导出净稿</Button>
-          </a>
-          <a href={api.exportUrl(book.id, "proofread_log")}>
-            <Button size="sm" variant="outline">校对表</Button>
-          </a>
-          <a href={api.exportUrl(book.id, "provenance")}>
-            <Button size="sm" variant="outline">溯源表</Button>
           </a>
           {rightMode === "clean" && (
             <Button size="sm" variant="ghost" onClick={handleCopyFullClean} title="复制全文净稿">
@@ -594,45 +587,38 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
             className="h-1.5 bg-border/70 hover:bg-primary/40 cursor-row-resize shrink-0 transition-colors"
           />
 
-          {/* 下半：独立批注详情 / 新增人工修改区（永不遮挡右侧正文） */}
+          {/* 下半：独立批注详情 / 人工直接改大文本框（永不遮挡右侧正文） */}
           <div className="flex-1 overflow-y-auto p-3.5 bg-background space-y-2.5">
             {newDraft ? (
-              <div className="space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
+              <div className="space-y-2.5 h-full flex flex-col">
+                <div className="flex items-center justify-between text-xs shrink-0">
                   <span className="font-semibold text-emerald-700">
-                    + 新增人工修改（第 {newDraft.page} 页 · 第 {newDraft.line_label} 行）
+                    直接编辑修改（第 {newDraft.page} 页 · 第 {newDraft.line_label} 行）
                   </span>
                   <button onClick={() => setNewDraft(null)} className="text-muted-foreground hover:text-foreground">
                     取消
                   </button>
                 </div>
-                <label className="block space-y-1 text-xs">
-                  <span className="text-muted-foreground">原文（自动抓取，图片内错字可手填）</span>
-                  <Input
-                    className="h-8 text-xs"
-                    value={newDraft.wrong_text}
-                    onChange={(e) => setNewDraft({ ...newDraft, wrong_text: e.target.value })}
-                  />
-                </label>
-                <label className="block space-y-1 text-xs">
-                  <span className="text-muted-foreground">修改为（留空表示删除）</span>
-                  <Input
-                    className="h-8 text-xs"
-                    value={newDraft.suggest_text}
-                    onChange={(e) => setNewDraft({ ...newDraft, suggest_text: e.target.value })}
-                  />
-                </label>
-                <label className="block space-y-1 text-xs">
-                  <span className="text-muted-foreground">批注说明</span>
-                  <Input
-                    className="h-8 text-xs"
-                    value={newDraft.reason}
-                    onChange={(e) => setNewDraft({ ...newDraft, reason: e.target.value })}
-                  />
-                </label>
-                <div className="flex items-center gap-2 pt-1">
+                {newDraft.original_text ? (
+                  <div className="text-[11px] text-muted-foreground truncate shrink-0" title={newDraft.original_text}>
+                    已抓取原文，请在下方直接修改（清空内容代表删除）：
+                  </div>
+                ) : (
+                  <div className="text-[11px] text-amber-700 shrink-0">
+                    框选处未提取到文字（如插图内错字），请直接输入改后内容：
+                  </div>
+                )}
+                <textarea
+                  autoFocus
+                  rows={6}
+                  value={newDraft.edited_text}
+                  onChange={(e) => setNewDraft({ ...newDraft, edited_text: e.target.value })}
+                  placeholder="直接在此修改正文..."
+                  className="w-full flex-1 min-h-[120px] rounded-md border border-border bg-background p-2.5 text-sm leading-relaxed resize-y focus:outline-none focus:ring-1 focus:ring-primary"
+                />
+                <div className="flex items-center gap-2 shrink-0">
                   <Button size="sm" onClick={handleSaveManualDraft}>
-                    <Check className="w-3.5 h-3.5" /> 保存并加入留痕
+                    <Check className="w-3.5 h-3.5" /> 保存修改
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => setNewDraft(null)}>取消</Button>
                 </div>
@@ -687,14 +673,19 @@ export function ProofreadPane({ book, paragraphs, issues, onRefresh }: Props) {
                 )}
 
                 {manualMode && (
-                  <div className="flex items-center gap-1.5 pt-1">
-                    <Input
+                  <div className="space-y-1.5 pt-1">
+                    <textarea
+                      autoFocus
+                      rows={4}
                       value={manualText}
                       onChange={(e) => setManualText(e.target.value)}
-                      placeholder="输入自定义修改内容"
-                      className="h-8 text-xs"
+                      placeholder="直接编辑修改后的文本"
+                      className="w-full rounded-md border border-border bg-background p-2 text-sm leading-relaxed resize-y focus:outline-none focus:ring-1 focus:ring-primary"
                     />
-                    <Button size="sm" onClick={() => handleAction("manual")}>确认</Button>
+                    <div className="flex items-center gap-1.5">
+                      <Button size="sm" onClick={() => handleAction("manual")}>确认修改</Button>
+                      <Button size="sm" variant="outline" onClick={() => setManualMode(false)}>取消</Button>
+                    </div>
                   </div>
                 )}
 
